@@ -1,0 +1,24 @@
+# dependencies & builds
+node_modules/
+.expo/
+dist/
+web-build/
+app/android/
+app/ios/
+*.apk
+*.aab
+
+# secrets & local data
+.env
+.env.*
+!.env.example
+server/data/
+server/scratch/
+*.pem
+*.jks
+*.keystore
+
+# local tooling
+.claude/
+_brief/
+.DS_Store

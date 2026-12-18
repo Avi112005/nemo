@@ -1,0 +1,459 @@
+import { chat, llmEnabled, type ChatMsg, type ToolDef } from './llm.js';
+import { computeSnapshot, fmt, monthKey, toMonthly, type Snapshot, type UserData } from './finance.js';
+import { CATEGORY_LABEL, DISCRETIONARY, EXPENSE_CATEGORIES } from './categories.js';
+
+export type Mood = 'happy' | 'proud' | 'concerned' | 'thinking' | 'neutral' | 'excited';
+export interface Card {
+  type: 'overview' | 'categories' | 'transactions' | 'subscriptions' | 'goals' | 'afford' | 'savings_plan' | 'commitments';
+  data: any;
+}
+export interface NemoReply {
+  text: string;
+  mood: Mood;
+  cards: Card[];
+  suggestions: string[];
+  grounded: string[]; // which data sources were used — shown as "Based on …" chips
+}
+
+// ---------------------------------------------------------------- tools
+
+const monthParam = {
+  type: 'string',
+  description: 'Month as YYYY-MM. Omit for the default month (current month, or the latest month with data).',
+};
+
+const TOOLS: ToolDef[] = [
+  {
+    type: 'function',
+    function: {
+      name: 'get_overview',
+      description:
+        'Income (stated in profile and actually received), spending, money left this month, budget, daily allowance, commitments, savings and planned surplus. Use for "how much do I have left", "am I spending more than I earn", general check-ins.',
+      parameters: { type: 'object', properties: { month: monthParam } },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'get_spending_by_category',
+      description: 'Spending per category for a month, with budgets and share of total. Use for "where does my money go".',
+      parameters: { type: 'object', properties: { month: monthParam } },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'find_transactions',
+      description: 'Search recorded transactions by category, text, type and month. Returns the matching list and total.',
+      parameters: {
+        type: 'object',
+        properties: {
+          category: { type: 'string', enum: [...EXPENSE_CATEGORIES, 'salary', 'freelance', 'other_income'] },
+          search: { type: 'string', description: 'Text to match in the description, e.g. "swiggy"' },
+          type: { type: 'string', enum: ['income', 'expense'] },
+          month: monthParam,
+          limit: { type: 'number' },
+        },
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'get_subscriptions',
+      description: 'Recurring subscriptions detected in transactions, with their monthly cost.',
+      parameters: { type: 'object', properties: {} },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'get_goals_and_budgets',
+      description: 'Savings goals with progress, and category budgets with what has been spent against them.',
+      parameters: { type: 'object', properties: {} },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'check_affordability',
+      description: 'Check whether a specific purchase or extra spend fits this month. Requires an amount.',
+      parameters: {
+        type: 'object',
+        properties: { amount: { type: 'number' }, item: { type: 'string' } },
+        required: ['amount'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'get_savings_plan',
+      description:
+        'Paycheck allocation recommendation (needs/wants/savings) built from the user income, fixed costs and debt. Use for "how much should I save".',
+      parameters: { type: 'object', properties: {} },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'get_commitments',
+      description: 'Biggest fixed financial commitments: housing, loan repayments, debts, bills and other regular commitments.',
+      parameters: { type: 'object', properties: {} },
+    },
+  },
+];
+
+function runTool(name: string, args: any, data: UserData): { result: any; card?: Card; source: string } {
+  const snap = computeSnapshot(data, args?.month);
+  const c = snap.currency;
+  switch (name) {
+    case 'get_overview': {
+      const result = {
+        month: snap.monthLabel,
+        currency: c,
+        incomeStatedMonthly: snap.income.stated,
+        incomeReceivedThisMonth: snap.income.actual,
+        incomeBasisForLeft: snap.income.basis,
+        spentThisMonth: snap.spent.actual,
+        previousMonthSpent: snap.spent.previousMonth,
+        projectedSpendEndOfMonth_estimate: snap.spent.projected,
+        leftThisMonth: snap.leftThisMonth,
+        budget: snap.budget,
+        daysLeft: snap.daysLeft,
+        commitments: snap.commitments,
+        savings: snap.savings,
+        plannedSurplus_estimate: snap.plan.surplus,
+        transactionsRecorded: snap.txCount,
+      };
+      return { result, card: { type: 'overview', data: pickOverview(snap) }, source: `${snap.monthLabel} transactions` };
+    }
+    case 'get_spending_by_category': {
+      const cats = snap.spent.byCategory.filter((x) => x.actual > 0 || x.budget);
+      return {
+        result: { month: snap.monthLabel, total: snap.spent.actual, categories: cats },
+        card: { type: 'categories', data: { month: snap.monthLabel, total: snap.spent.actual, currency: c, categories: cats.slice(0, 6) } },
+        source: `${snap.monthLabel} spending`,
+      };
+    }
+    case 'find_transactions': {
+      let list = data.txs;
+      if (args.month) list = list.filter((t) => monthKey(t.date) === args.month);
+      if (args.category) list = list.filter((t) => t.category === args.category);
+      if (args.type) list = list.filter((t) => t.type === args.type);
+      if (args.search) {
+        const s = String(args.search).toLowerCase();
+        list = list.filter((t) => t.description.toLowerCase().includes(s));
+      }
+      const total = list.reduce((s, t) => s + (t.type === 'expense' ? t.amount : 0), 0);
+      const top = list.slice(0, Math.min(Number(args.limit) || 8, 15));
+      return {
+        result: { count: list.length, totalSpent: Math.round(total), transactions: top },
+        card: {
+          type: 'transactions',
+          data: { title: args.category ? CATEGORY_LABEL[args.category] : args.search ?? 'Transactions', currency: c, total, count: list.length, items: top.slice(0, 5) },
+        },
+        source: 'your transactions',
+      };
+    }
+    case 'get_subscriptions': {
+      const s = snap.subscriptions;
+      return {
+        result: { monthlyTotal: s.monthly, items: s.items },
+        card: { type: 'subscriptions', data: { currency: c, monthly: s.monthly, items: s.items.slice(0, 6) } },
+        source: 'recurring payments',
+      };
+    }
+    case 'get_goals_and_budgets': {
+      const budgets = snap.spent.byCategory.filter((x) => x.budget);
+      return {
+        result: { goals: data.goals, budgets, overallBudget: snap.budget },
+        card: { type: 'goals', data: { currency: c, goals: data.goals, budgets: budgets.slice(0, 4) } },
+        source: 'goals & budgets',
+      };
+    }
+    case 'check_affordability': {
+      const amount = Math.abs(Number(args.amount) || 0);
+      const base = snap.budget.left ?? snap.leftThisMonth;
+      const after = base != null ? base - amount : null;
+      const dailyAfter = after != null && snap.daysLeft > 0 ? Math.max(0, after) / snap.daysLeft : null;
+      const cushion = (snap.budget.total ?? snap.income.stated) * 0.12;
+      const verdict = after == null ? 'unknown' : after < 0 ? 'no' : after < cushion ? 'tight' : 'yes';
+      const result = { amount, item: args.item, availableBefore: base, availableAfter: after, dailyAllowanceAfter: dailyAfter, daysLeft: snap.daysLeft, verdict, basis: snap.budget.left != null ? 'budget left' : 'income minus spending' };
+      return { result, card: { type: 'afford', data: { ...result, currency: c } }, source: snap.budget.left != null ? 'your budget' : 'income & spending' };
+    }
+    case 'get_savings_plan': {
+      const plan = savingsPlan(snap);
+      return { result: plan, card: { type: 'savings_plan', data: { ...plan, currency: c } }, source: 'income & fixed costs' };
+    }
+    case 'get_commitments': {
+      const housing = snap.spent.byCategory.find((x) => x.category === 'housing')?.actual || Number(snap.plan.plannedExpenses.housing) || 0;
+      const bills = snap.spent.byCategory.find((x) => x.category === 'bills')?.actual || Number(snap.plan.plannedExpenses.bills) || 0;
+      const items = [
+        { label: 'Housing', amount: housing },
+        { label: 'Loan repayments', amount: snap.commitments.debtRepayment },
+        { label: 'Bills & utilities', amount: bills },
+        { label: 'Subscriptions', amount: snap.subscriptions.monthly },
+        ...snap.commitments.items,
+      ]
+        .filter((x) => x.amount > 0)
+        .sort((a, b) => b.amount - a.amount);
+      const result = { items, totalMonthly: items.reduce((s, x) => s + x.amount, 0), debtOutstanding: snap.commitments.debtTotal, incomeStated: snap.income.stated };
+      return { result, card: { type: 'commitments', data: { ...result, currency: c } }, source: 'profile & transactions' };
+    }
+  }
+  return { result: { error: 'unknown tool' }, source: '' };
+}
+
+function pickOverview(s: Snapshot) {
+  return {
+    month: s.monthLabel,
+    currency: s.currency,
+    left: s.leftThisMonth,
+    leftBasis: s.income.basis,
+    income: s.income.basis === 'actual' ? s.income.actual : s.income.stated,
+    spent: s.spent.actual,
+    budget: s.budget.total,
+    budgetLeft: s.budget.left,
+    dailyAllowance: s.budget.dailyAllowance,
+    daysLeft: s.daysLeft,
+  };
+}
+
+export function savingsPlan(s: Snapshot) {
+  const income = s.income.stated || s.income.actual;
+  if (!income) return { available: false as const };
+  const pe = s.plan.plannedExpenses;
+  // Plan first (stable through the month), recorded spending where nothing was planned.
+  const actualOr = (cat: string) => (pe[cat] != null ? Number(pe[cat]) : s.spent.byCategory.find((x) => x.category === cat)?.actual || 0);
+  const needs = ['housing', 'groceries', 'transport', 'bills', 'health', 'education'].reduce((a, c) => a + actualOr(c), 0) + s.commitments.debtRepayment;
+  const wants = [...DISCRETIONARY].reduce((a, c) => a + actualOr(c), 0) + actualOr('other');
+  // 50/30/20 guideline, but never recommend saving more than what's realistically free.
+  const free = Math.max(0, income - needs - wants);
+  const recommended = Math.round(Math.max(income * 0.1, Math.min(income * 0.2, free + wants * 0.2)));
+  return {
+    available: true as const,
+    income,
+    needs: Math.round(needs),
+    wants: Math.round(wants),
+    currentlyFree: Math.round(free),
+    recommendedSaving: recommended,
+    recommendedPct: Math.round((recommended / income) * 100),
+    guideline: { needs: Math.round(income * 0.5), wants: Math.round(income * 0.3), savings: Math.round(income * 0.2) },
+  };
+}
+
+// ---------------------------------------------------------------- prompt
+
+function profileBrief(data: UserData) {
+  const p = data.profile;
+  const c = p.currency ?? 'INR';
+  const incomes = data.incomes.map((i) => `${i.label} (${i.source}) ${fmt(i.amount, c)} ${i.frequency} ≈ ${fmt(toMonthly(i.amount, i.frequency), c)}/mo`);
+  return [
+    `Name: ${p.name ?? 'unknown'}; age range: ${p.ageRange ?? 'unknown'}; employment: ${p.employment ?? 'unknown'}${p.occupation ? ` (${p.occupation})` : ''}.`,
+    `Currency: ${c}.`,
+    `Income streams: ${incomes.length ? incomes.join('; ') : 'none recorded'}.`,
+    `Monthly expense estimates from onboarding: ${JSON.stringify(p.plannedExpenses ?? {})}.`,
+    `Savings: ${p.savings?.current != null ? fmt(p.savings.current, c) : 'unknown'}; debt outstanding: ${p.debt?.total != null ? fmt(p.debt.total, c) : 'unknown'}; monthly debt repayment: ${p.debt?.monthlyRepayment != null ? fmt(p.debt.monthlyRepayment, c) : 'unknown'}.`,
+    `Goals: ${(p.goals ?? []).join(', ') || 'none stated'}. Challenges: ${(p.challenges ?? []).join(', ') || 'none stated'}.`,
+    `Savings goals: ${data.goals.map((g) => `${g.name} ${fmt(g.saved, c)}/${fmt(g.target, c)}`).join('; ') || 'none'}.`,
+  ].join('\n');
+}
+
+function systemPrompt(data: UserData, memory: string[], today: Date) {
+  const snap = computeSnapshot(data, undefined, today);
+  return `You are Nemo, a warm, sharp personal finance companion inside the Nemo app. You are a small mint-green character; you speak like a smart friend who is good with money — plain words, short sentences, no lectures, no hype.
+
+Today is ${today.toDateString()}. The default month for questions is ${snap.monthLabel}${snap.isCurrentMonth ? ' (current month)' : ' (latest month with data)'}. Available months with transactions: ${snap.months.join(', ') || 'none'}.
+
+USER PROFILE (from onboarding):
+${profileBrief(data)}
+
+${memory.length ? `EARLIER CONVERSATIONS (for continuity, mention only if relevant):\n${memory.map((m) => `- ${m}`).join('\n')}\n` : ''}
+RULES:
+- ALWAYS call a tool before stating any figure. Never invent, guess or round away numbers that tools did not return. If data is missing, say what is missing and how to add it in the app (e.g. "add your salary in Money → Income" or "upload a statement").
+- Say clearly when a figure is an estimate (from onboarding answers or a projection) versus actual (recorded transactions).
+- Use the user's currency with symbols (e.g. ₹12,400). Round to whole units.
+- Be specific and personal: name categories, merchants, amounts. Never give generic motivational filler.
+- If the question is ambiguous (e.g. "can I afford it?" with no amount), ask ONE short clarifying question instead of guessing.
+- Keep answers short: 1–4 sentences, optionally up to 4 bullet points (start lines with "- "). Use **bold** for the key number only.
+- End with one concrete next step when useful.
+- You are not a licensed financial adviser; don't recommend specific stocks or investment products.
+- At the very end add two hidden lines exactly in this format:
+[[mood:<happy|proud|concerned|thinking|neutral|excited>]]
+[[suggest:<short follow-up question 1>|<short follow-up question 2>]]
+Pick mood from the user's situation (concerned when overspending, proud when goals are going well, happy otherwise).`;
+}
+
+// ---------------------------------------------------------------- run
+
+export async function askNemo(
+  data: UserData,
+  history: { role: 'user' | 'assistant'; content: string }[],
+  memory: string[],
+  today = new Date(),
+): Promise<NemoReply> {
+  if (!llmEnabled()) return fallbackAnswer(data, history[history.length - 1]?.content ?? '', today);
+
+  const messages: ChatMsg[] = [{ role: 'system', content: systemPrompt(data, memory, today) }, ...history.slice(-16)];
+  const cards: Card[] = [];
+  const grounded = new Set<string>();
+  try {
+    for (let round = 0; round < 5; round++) {
+      const msg = await chat({ messages, tools: TOOLS, maxTokens: 1400 });
+      if (msg.tool_calls?.length) {
+        messages.push({ role: 'assistant', content: msg.content ?? '', tool_calls: msg.tool_calls });
+        for (const call of msg.tool_calls) {
+          let args: any = {};
+          try {
+            args = JSON.parse(call.function.arguments || '{}');
+          } catch {}
+          const out = runTool(call.function.name, args, data);
+          if (out.card && !cards.some((c) => c.type === out.card!.type)) cards.push(out.card);
+          if (out.source) grounded.add(out.source);
+          messages.push({ role: 'tool', tool_call_id: call.id, content: JSON.stringify(out.result) });
+        }
+        continue;
+      }
+      return { ...parseTail(msg.content ?? ''), cards: cards.slice(0, 2), grounded: [...grounded] };
+    }
+    throw new Error('too many tool rounds');
+  } catch (e) {
+    console.error('[nemo] llm failed, using fallback', (e as Error).message);
+    return fallbackAnswer(data, history[history.length - 1]?.content ?? '', today);
+  }
+}
+
+function parseTail(raw: string): Pick<NemoReply, 'text' | 'mood' | 'suggestions'> {
+  let mood: Mood = 'happy';
+  let suggestions: string[] = [];
+  const moodM = raw.match(/\[\[mood:\s*(\w+)\s*\]\]/i);
+  if (moodM && ['happy', 'proud', 'concerned', 'thinking', 'neutral', 'excited'].includes(moodM[1].toLowerCase())) mood = moodM[1].toLowerCase() as Mood;
+  const sugM = raw.match(/\[\[suggest:\s*([^\]]+)\]\]/i);
+  if (sugM) suggestions = sugM[1].split('|').map((s) => s.trim()).filter(Boolean).slice(0, 3);
+  const text = raw.replace(/\[\[(mood|suggest):[^\]]*\]\]/gi, '').trim();
+  return { text, mood, suggestions };
+}
+
+// ---------------------------------------------------------------- fallback (no LLM)
+
+/**
+ * Deterministic answers for the core questions, built from the same tools. Used
+ * when no LLM key is configured or the provider fails — Nemo never goes dark.
+ */
+export function fallbackAnswer(data: UserData, question: string, today = new Date()): NemoReply {
+  const s = computeSnapshot(data, undefined, today);
+  const c = s.currency;
+  const ql = question.toLowerCase();
+  const use = (name: string, args: any = {}) => runTool(name, args, data);
+  const noData = s.txCount === 0 && !s.income.stated;
+  if (noData) {
+    return {
+      text: "I don't have enough to go on yet — there's no income or spending recorded. Add your income in **Money → Income**, or upload a bank statement, and I'll give you real numbers.",
+      mood: 'thinking',
+      cards: [],
+      suggestions: ['How do I upload a statement?'],
+      grounded: [],
+    };
+  }
+  const amountM = ql.match(/(?:₹|rs\.?|\$|£|€)?\s?(\d[\d,]*(?:\.\d+)?)\s?(k)?/);
+  const amount = amountM ? Number(amountM[1].replace(/,/g, '')) * (amountM[2] ? 1000 : 1) : null;
+
+  if (/afford|buy|spend more|purchase/.test(ql)) {
+    if (!amount) {
+      const o = use('get_overview');
+      return {
+        text: `Sure — how much is it? Right now you have **${fmt(s.budget.left ?? s.leftThisMonth ?? 0, c)}** ${s.budget.left != null ? 'left in your budget' : 'left after spending'} for ${s.monthLabel.split(' ')[0]}. Tell me the amount and I'll check it properly.`,
+        mood: 'thinking',
+        cards: o.card ? [o.card] : [],
+        suggestions: ['Can I afford ₹5,000 more?', 'Where can I cut back?'],
+        grounded: [o.source],
+      };
+    }
+    const a = use('check_affordability', { amount });
+    const r = a.result;
+    const text =
+      r.verdict === 'no'
+        ? `Honestly, not this month. ${fmt(amount, c)} would put you **${fmt(-r.availableAfter, c)} over** your ${r.basis}. Waiting until next payday, or trimming dining and shopping first, would make it work.`
+        : r.verdict === 'tight'
+          ? `You can, but it's tight — you'd have **${fmt(r.availableAfter, c)}** left for ${r.daysLeft} days. I'd hold off unless it's important.`
+          : `Yes — after ${fmt(amount, c)} you'd still have **${fmt(r.availableAfter, c)}** left${r.dailyAllowanceAfter ? `, about ${fmt(r.dailyAllowanceAfter, c)} a day for the rest of the month` : ''}.`;
+    return { text, mood: r.verdict === 'yes' ? 'happy' : 'concerned', cards: a.card ? [a.card] : [], suggestions: ['How much should I save this month?'], grounded: [a.source] };
+  }
+  if (/subscription|netflix|spotify|recurring/.test(ql)) {
+    const sub = use('get_subscriptions');
+    const items = s.subscriptions.items;
+    const text = items.length
+      ? `You're paying for **${items.length} subscriptions**, about **${fmt(s.subscriptions.monthly, c)} a month**. The biggest is ${items[0].name} at ${fmt(items[0].amount, c)}. Cancelling one you rarely use is the easiest win this month.`
+      : "I don't see any subscriptions in your recorded transactions yet.";
+    return { text, mood: 'neutral', cards: sub.card ? [sub.card] : [], suggestions: ['How can I reduce my monthly expenses?'], grounded: [sub.source] };
+  }
+  if (/where|most|biggest expense|spending most|breakdown|categor/.test(ql) && !/commit/.test(ql)) {
+    const cat = use('get_spending_by_category');
+    const top = s.spent.byCategory.filter((x) => x.actual > 0).slice(0, 3);
+    const text = top.length
+      ? `In ${s.monthLabel.split(' ')[0]} your money went mostly to **${top[0].label}** (${fmt(top[0].actual, c)}, ${Math.round(top[0].share * 100)}%)${top[1] ? `, then ${top[1].label} (${fmt(top[1].actual, c)})` : ''}${top[2] ? ` and ${top[2].label} (${fmt(top[2].actual, c)})` : ''}.`
+      : 'No spending recorded for this month yet.';
+    return { text, mood: 'neutral', cards: cat.card ? [cat.card] : [], suggestions: ['How can I reduce my monthly expenses?', 'How much am I spending on subscriptions?'], grounded: [cat.source] };
+  }
+  if (/save|saving|paycheck|salary.*(allocat|split)/.test(ql)) {
+    const sp = use('get_savings_plan');
+    const p = sp.result;
+    if (!p.available) return { text: "I need your income first — add it in **Money → Income** and I'll work out a saving plan.", mood: 'thinking', cards: [], suggestions: [], grounded: [] };
+    return {
+      text: `From a ${fmt(p.income, c)} paycheck, I'd aim to save **${fmt(p.recommendedSaving, c)} (${p.recommendedPct}%)** each month. Your essentials take about ${fmt(p.needs, c)} and extras about ${fmt(p.wants, c)}. Move the savings out on payday so it never feels spendable.`,
+      mood: 'happy',
+      cards: sp.card ? [sp.card] : [],
+      suggestions: ['How can I reduce my monthly expenses?'],
+      grounded: [sp.source],
+    };
+  }
+  if (/reduce|cut|lower|trim/.test(ql)) {
+    const cat = use('get_spending_by_category');
+    const disc = s.spent.byCategory.filter((x) => DISCRETIONARY.has(x.category) && x.actual > 0);
+    const lines = disc.slice(0, 3).map((d) => `- ${d.label}: ${fmt(d.actual, c)} → trimming 25% saves ~${fmt(d.actual * 0.25, c)}`);
+    return {
+      text: disc.length
+        ? `The quickest wins are in your flexible spending:\n${lines.join('\n')}\nStart with the first one this week.`
+        : 'Most of your spending is on essentials, so the best lever is renegotiating bills or reviewing subscriptions.',
+      mood: 'thinking',
+      cards: cat.card ? [cat.card] : [],
+      suggestions: ['How much am I spending on subscriptions?'],
+      grounded: [cat.source],
+    };
+  }
+  if (/commit|debt|loan|emi|fixed/.test(ql)) {
+    const cm = use('get_commitments');
+    const it = cm.result.items;
+    return {
+      text: it.length
+        ? `Your biggest commitments are ${it.slice(0, 3).map((x: any) => `${x.label} (${fmt(x.amount, c)})`).join(', ')} — about **${fmt(cm.result.totalMonthly, c)} a month** in total.`
+        : "I don't see fixed commitments yet. Add rent or loan repayments in your profile and I'll track them.",
+      mood: 'neutral',
+      cards: cm.card ? [cm.card] : [],
+      suggestions: ['How much should I save from my paycheck?'],
+      grounded: [cm.source],
+    };
+  }
+  // Default: overview — "how much is left", "spending more than I earn", greetings.
+  const o = use('get_overview');
+  const over = s.leftThisMonth != null && s.leftThisMonth < 0;
+  const text =
+    s.leftThisMonth == null
+      ? `You've spent **${fmt(s.spent.actual, c)}** in ${s.monthLabel.split(' ')[0]}. Add your income and I can tell you what's left.`
+      : over
+        ? `You've spent **${fmt(s.spent.actual, c)}** this month — that's ${fmt(-s.leftThisMonth, c)} more than your ${s.income.basis === 'actual' ? 'recorded' : 'expected'} income of ${fmt(s.income.basis === 'actual' ? s.income.actual : s.income.stated, c)}. Let's look at where to pull back.`
+        : `You have **${fmt(s.leftThisMonth, c)}** left in ${s.monthLabel.split(' ')[0]} after ${fmt(s.spent.actual, c)} of spending${s.income.basis === 'estimate' ? ' (based on the income in your profile)' : ''}.${s.budget.dailyAllowance ? ` That's about ${fmt(s.budget.dailyAllowance, c)} a day for the next ${s.daysLeft} days.` : ''}`;
+  return {
+    text,
+    mood: over ? 'concerned' : 'happy',
+    cards: o.card ? [o.card] : [],
+    suggestions: ['Where am I spending most of my money?', 'Can I afford to spend more this month?'],
+    grounded: [o.source],
+  };
+}
+
+/** One-line memory of a conversation, used to give Nemo continuity across chats. */
+export function conversationMemoryLine(title: string, lastUser: string, lastAssistant: string) {
+  return `"${title}": user asked "${lastUser.slice(0, 120)}"; Nemo said "${lastAssistant.replace(/\s+/g, ' ').slice(0, 160)}"`;
+}

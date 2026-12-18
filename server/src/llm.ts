@@ -1,0 +1,91 @@
+/**
+ * Groq (OpenAI-compatible) client. Kept dependency-free so the provider can be
+ * swapped by changing LLM_BASE_URL / LLM_MODEL.
+ */
+const BASE = process.env.LLM_BASE_URL ?? 'https://api.groq.com/openai/v1';
+const MODEL = process.env.LLM_MODEL ?? 'openai/gpt-oss-120b';
+const FAST_MODEL = process.env.LLM_FAST_MODEL ?? 'openai/gpt-oss-20b';
+const STT_MODEL = process.env.STT_MODEL ?? 'whisper-large-v3-turbo';
+
+export const llmEnabled = () => Boolean(process.env.GROQ_API_KEY);
+
+export interface ChatMsg {
+  role: 'system' | 'user' | 'assistant' | 'tool';
+  content: string | null;
+  tool_calls?: { id: string; type: 'function'; function: { name: string; arguments: string } }[];
+  tool_call_id?: string;
+  name?: string;
+}
+
+export interface ToolDef {
+  type: 'function';
+  function: { name: string; description: string; parameters: Record<string, unknown> };
+}
+
+async function post(path: string, body: unknown, timeoutMs = 45000) {
+  const ctrl = new AbortController();
+  const t = setTimeout(() => ctrl.abort(), timeoutMs);
+  try {
+    const res = await fetch(`${BASE}${path}`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${process.env.GROQ_API_KEY}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+      signal: ctrl.signal,
+    });
+    if (!res.ok) throw new Error(`LLM ${res.status}: ${(await res.text()).slice(0, 300)}`);
+    return res.json();
+  } finally {
+    clearTimeout(t);
+  }
+}
+
+export async function chat(opts: {
+  messages: ChatMsg[];
+  tools?: ToolDef[];
+  fast?: boolean;
+  json?: boolean;
+  temperature?: number;
+  maxTokens?: number;
+}) {
+  const data: any = await post('/chat/completions', {
+    model: opts.fast ? FAST_MODEL : MODEL,
+    messages: opts.messages,
+    tools: opts.tools,
+    tool_choice: opts.tools ? 'auto' : undefined,
+    temperature: opts.temperature ?? 0.4,
+    max_completion_tokens: opts.maxTokens ?? 1200,
+    response_format: opts.json ? { type: 'json_object' } : undefined,
+    reasoning_effort: 'low',
+  });
+  return data.choices[0].message as ChatMsg;
+}
+
+export async function chatJson<T = any>(system: string, user: string, opts: { fast?: boolean; maxTokens?: number } = {}): Promise<T> {
+  const msg = await chat({
+    messages: [
+      { role: 'system', content: system },
+      { role: 'user', content: user },
+    ],
+    json: true,
+    fast: opts.fast,
+    temperature: 0.1,
+    maxTokens: opts.maxTokens ?? 4000,
+  });
+  return JSON.parse(msg.content ?? '{}');
+}
+
+export async function transcribe(audio: Blob, filename: string) {
+  const form = new FormData();
+  form.append('file', audio, filename);
+  form.append('model', STT_MODEL);
+  form.append('response_format', 'json');
+  form.append('language', 'en');
+  const res = await fetch(`${BASE}/audio/transcriptions`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${process.env.GROQ_API_KEY}` },
+    body: form,
+  });
+  if (!res.ok) throw new Error(`STT ${res.status}: ${(await res.text()).slice(0, 200)}`);
+  const data: any = await res.json();
+  return String(data.text ?? '').trim();
+}
