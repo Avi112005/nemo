@@ -269,7 +269,7 @@ function profileBrief(data: UserData) {
 }
 
 function languageRule(pref: LanguagePref) {
-  const hinglish = `natural, casual Hinglish written in Roman script — the way friends text in India (e.g. "Is mahine tumne dining pe **₹6,857** kharch kiye, budget se thoda zyada."). Keep money words like budget, EMI, savings, goal in English. Never use Devanagari unless the user wrote in Devanagari.`;
+  const hinglish = `natural, casual Hinglish written in Roman script — the way friends text in India (e.g. "Is mahine tumne dining pe **₹6,857** kharch kiye, budget se thoda zyada."). The WHOLE reply — every sentence, bullet, next step and follow-up question — stays in Hinglish; never switch to full English sentences midway. Address the user as "tum" (never "aap"), consistently. Keep money words like budget, EMI, savings, goal, subscription in English. Never use Devanagari unless the user wrote in Devanagari.`;
   if (pref === 'hinglish') return `- LANGUAGE: always reply in ${hinglish}`;
   if (pref === 'en') return '- LANGUAGE: always reply in English, even if the user writes in Hindi.';
   return `- LANGUAGE: mirror the user's latest message. If it is Hindi or Hinglish (Hindi words in Roman or Devanagari script), reply in ${hinglish} Otherwise reply in English.`;
@@ -292,10 +292,10 @@ RULES:
 - Use the user's currency with symbols (e.g. ₹12,400). Round to whole units.
 - Be specific and personal: name categories, merchants, amounts. Never give generic motivational filler.
 - If the question is ambiguous (e.g. "can I afford it?" with no amount), ask ONE short clarifying question instead of guessing.
-- Keep answers short: 1–4 sentences, optionally up to 4 bullet points (start lines with "- "). Use **bold** for the key number only.
+- Keep answers short: 1–4 sentences, optionally up to 4 bullet points (start lines with "- ") — never more than 4, even for breakdowns: show the top 3–4 and sum the rest as "others". The card under your answer shows the full detail. Use **bold** for the key number only. Write ratios as plain words ("₹2,471 over"), not "1.41×".
 - End with one concrete next step when useful.
 - You are not a licensed financial adviser; don't recommend specific stocks or investment products.
-- When you check affordability of a non-essential purchase (gadgets, clothes, outings, treats) and the verdict is tight or no — or the user sounds unsure — you may suggest sleeping on it for a day. The app shows a "Sleep on it" button under the card that reminds them tomorrow and shows what skipping it would do for their savings goal. Don't describe the button's mechanics in detail; one short line is enough.
+- When you check affordability of a non-essential purchase (gadgets, clothes, outings, treats) and the verdict is tight or no — or the user sounds unsure — you may suggest sleeping on it for a day. The app shows a "Sleep on it" button under the card that reminds them later and shows what skipping it would do for their savings goal. Mention it in one short line, in the same language as the rest of your reply (e.g. "Ek raat soch lo — neeche **Sleep on it** dabao." or "Not sure? Tap **Sleep on it** below and I’ll ask you tomorrow.").
 ${languageRule(pref)}
 - At the very end add three hidden lines exactly in this format:
 [[mood:<happy|proud|concerned|thinking|neutral|excited>]]
@@ -423,6 +423,38 @@ function fallbackCore(data: UserData, question: string, today: Date): Omit<NemoR
           ? `You can, but it's tight — you'd have **${fmt(r.availableAfter, c)}** left for ${r.daysLeft} days. I'd hold off unless it's important.`
           : `Yes — after ${fmt(amount, c)} you'd still have **${fmt(r.availableAfter, c)}** left${r.dailyAllowanceAfter ? `, about ${fmt(r.dailyAllowanceAfter, c)} a day for the rest of the month` : ''}.`;
     return { text, mood: r.verdict === 'yes' ? 'happy' : 'concerned', cards: a.card ? [a.card] : [], suggestions: ['How much should I save this month?'], grounded: [a.source] };
+  }
+  // "How much did I spend on dining last month?" — one category, optionally last month.
+  const CAT_WORDS: [string, RegExp][] = [
+    ['dining', /dining|eating out|food|swiggy|zomato|restaurant|khana|khane/],
+    ['groceries', /grocer|ration|sabzi|blinkit|zepto|bigbasket/],
+    ['transport', /transport|uber|ola|cab|fuel|petrol|metro|commute/],
+    ['shopping', /shopping|clothes|amazon|myntra|flipkart/],
+    ['entertainment', /entertainment|movies?|concert|games?/],
+    ['bills', /bills?|electricity|utilit|recharge|wifi|internet/],
+    ['health', /health|medical|medicine|doctor|gym|pharmacy/],
+    ['housing', /rent|housing|kiraya/],
+  ];
+  const catHit = /spen[dt]|kharch|cost|paid|pay/.test(ql) ? CAT_WORDS.find(([, re]) => re.test(ql)) : undefined;
+  if (catHit) {
+    const [category] = catHit;
+    const lastMonth = /last month|previous month|pichle mahine/.test(ql);
+    const month = lastMonth ? s.months.filter((m) => m < s.month).sort().pop() : s.month;
+    const ms = computeSnapshot(data, month, today);
+    const row = ms.spent.byCategory.find((x) => x.category === category);
+    const t = use('find_transactions', { category, month: ms.month });
+    const label = CATEGORY_LABEL[category] ?? category;
+    const mName = ms.monthLabel.split(' ')[0];
+    const spent = row?.actual ?? 0;
+    return {
+      text: spent
+        ? `You spent **${fmt(spent, c)}** on ${label.toLowerCase()} in ${mName}${row?.budget ? ` — ${spent > row.budget ? `${fmt(spent - row.budget, c)} over` : `${fmt(row.budget - spent, c)} under`} your ${fmt(row.budget, c)} budget` : ''}.`
+        : `I don’t see any ${label.toLowerCase()} spending recorded in ${mName}.`,
+      mood: row?.budget && spent > row.budget ? 'concerned' : 'neutral',
+      cards: t.card ? [t.card] : [],
+      suggestions: ['Where am I spending most of my money?', 'How can I reduce my monthly expenses?'],
+      grounded: [t.source],
+    };
   }
   if (/subscription|netflix|spotify|recurring/.test(ql)) {
     const sub = use('get_subscriptions');

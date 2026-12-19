@@ -22,20 +22,37 @@ export interface ToolDef {
   function: { name: string; description: string; parameters: Record<string, unknown> };
 }
 
-async function post(path: string, body: unknown, timeoutMs = 45000) {
-  const ctrl = new AbortController();
-  const t = setTimeout(() => ctrl.abort(), timeoutMs);
-  try {
-    const res = await fetch(`${BASE}${path}`, {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${process.env.GROQ_API_KEY}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify(body),
-      signal: ctrl.signal,
-    });
-    if (!res.ok) throw new Error(`LLM ${res.status}: ${(await res.text()).slice(0, 300)}`);
-    return res.json();
-  } finally {
-    clearTimeout(t);
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+/**
+ * One retry on rate limits (429) or provider hiccups (5xx), honouring
+ * Retry-After up to 8s. On the retry, `onRetry` may swap the body (e.g. to the
+ * fast model, which has its own quota).
+ */
+async function post(path: string, body: any, timeoutMs = 45000, onRetry?: (b: any) => any) {
+  for (let attempt = 0; ; attempt++) {
+    const ctrl = new AbortController();
+    const t = setTimeout(() => ctrl.abort(), timeoutMs);
+    try {
+      const res = await fetch(`${BASE}${path}`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${process.env.GROQ_API_KEY}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+        signal: ctrl.signal,
+      });
+      if (res.ok) return res.json();
+      const text = (await res.text()).slice(0, 300);
+      if (attempt === 0 && (res.status === 429 || res.status >= 500)) {
+        const wait = Math.min(8, Number(res.headers.get('retry-after')) || 2);
+        console.warn(`[llm] ${res.status}, retrying in ${wait}s`);
+        await sleep(wait * 1000);
+        if (onRetry) body = onRetry(body);
+        continue;
+      }
+      throw new Error(`LLM ${res.status}: ${text}`);
+    } finally {
+      clearTimeout(t);
+    }
   }
 }
 
@@ -47,16 +64,22 @@ export async function chat(opts: {
   temperature?: number;
   maxTokens?: number;
 }) {
-  const data: any = await post('/chat/completions', {
-    model: opts.fast ? FAST_MODEL : MODEL,
-    messages: opts.messages,
-    tools: opts.tools,
-    tool_choice: opts.tools ? 'auto' : undefined,
-    temperature: opts.temperature ?? 0.4,
-    max_completion_tokens: opts.maxTokens ?? 1200,
-    response_format: opts.json ? { type: 'json_object' } : undefined,
-    reasoning_effort: 'low',
-  });
+  const data: any = await post(
+    '/chat/completions',
+    {
+      model: opts.fast ? FAST_MODEL : MODEL,
+      messages: opts.messages,
+      tools: opts.tools,
+      tool_choice: opts.tools ? 'auto' : undefined,
+      temperature: opts.temperature ?? 0.4,
+      max_completion_tokens: opts.maxTokens ?? 1200,
+      response_format: opts.json ? { type: 'json_object' } : undefined,
+      reasoning_effort: 'low',
+    },
+    45000,
+    // If the main model is rate-limited, the retry goes to the fast model's separate quota.
+    (b) => ({ ...b, model: FAST_MODEL }),
+  );
   return data.choices[0].message as ChatMsg;
 }
 
