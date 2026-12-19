@@ -147,6 +147,22 @@ async function migrate() {
       created_at timestamptz not null default now()
     )`,
     `create index if not exists msg_conv on messages(conversation_id, created_at)`,
+    // "Sleep on it": a purchase the user chose to think over before buying.
+    `create table if not exists pauses (
+      id uuid primary key default gen_random_uuid(),
+      user_id uuid not null references users(id) on delete cascade,
+      item text not null,
+      amount double precision not null,
+      goal_id uuid references goals(id) on delete set null,
+      message_id uuid,
+      remind_at timestamptz not null,
+      status text not null default 'waiting' check (status in ('waiting','skipped','bought')),
+      decided_at timestamptz,
+      created_at timestamptz not null default now()
+    )`,
+    `create index if not exists pause_user on pauses(user_id, status, remind_at)`,
+    // What the decision did, frozen at decision time (live maths would drift as the goal fills).
+    `alter table pauses add column if not exists outcome jsonb`,
   ];
   for (const s of stmts) await driver.query(s);
 }

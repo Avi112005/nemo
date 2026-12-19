@@ -25,6 +25,7 @@ export interface Profile {
   monthlyBudget?: number | null;
   onboarding?: { completed?: boolean; sections?: Record<string, string>; mode?: 'manual' | 'voice' };
   notifications?: Record<string, boolean>;
+  language?: 'auto' | 'en' | 'hinglish';
   [k: string]: unknown;
 }
 

@@ -74,12 +74,17 @@ export async function chatJson<T = any>(system: string, user: string, opts: { fa
   return JSON.parse(msg.content ?? '{}');
 }
 
-export async function transcribe(audio: Blob, filename: string) {
+/**
+ * `en` pins English. `mixed` lets Whisper detect Hindi/Hinglish; the prompt
+ * nudges it to write Hinglish in Roman script, which reads naturally in chat.
+ */
+export async function transcribe(audio: Blob, filename: string, mode: 'en' | 'mixed' = 'en') {
   const form = new FormData();
   form.append('file', audio, filename);
   form.append('model', STT_MODEL);
   form.append('response_format', 'json');
-  form.append('language', 'en');
+  if (mode === 'en') form.append('language', 'en');
+  else form.append('prompt', 'Hi Nemo, how much did I spend this month? Is mahine maine khane pe kitna kharch kiya? Mera budget kitna bacha hai? Rent 20 hazaar hai.');
   const res = await fetch(`${BASE}/audio/transcriptions`, {
     method: 'POST',
     headers: { Authorization: `Bearer ${process.env.GROQ_API_KEY}` },

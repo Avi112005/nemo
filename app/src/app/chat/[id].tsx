@@ -11,7 +11,8 @@ import { RichText } from '@/components/RichText';
 import { Squiggle, Tape } from '@/components/Brand';
 import { IconButton, PressScale, Skeleton, Txt, toast } from '@/components/ui';
 import { api } from '@/lib/api';
-import { useConversation, useMe, useSnapshot, type ChatMessage } from '@/lib/queries';
+import { useConversation, useMe, useSnapshot, type ChatMessage, type Language } from '@/lib/queries';
+import { LANGUAGES, languageOf, saveLanguage } from '@/lib/language';
 import { haptic } from '@/lib/haptics';
 import { speak, stopSpeaking, useVoiceInput } from '@/lib/voice';
 import { C, F, R, shadow } from '@/theme';
@@ -41,6 +42,9 @@ const STARTER_EMOJI: Record<string, string> = {
   'What are my biggest financial commitments?': '🏠',
   'Am I spending more than I earn?': '⚖️',
 };
+/** Always offered, so people discover Nemo speaks Hinglish too. */
+const HINGLISH_STARTER = 'Is mahine paisa kahan gaya?';
+STARTER_EMOJI[HINGLISH_STARTER] = '🗣️';
 const THINKING = ['Looking at your numbers…', 'Checking your transactions…', 'Doing the maths…', 'Almost there…'];
 
 export default function ChatScreen() {
@@ -142,7 +146,25 @@ export default function ChatScreen() {
   const headMood: NemoMood = v.state === 'listening' ? 'listening' : sending || v.state === 'transcribing' ? 'thinking' : speakingId ? 'talking' : ((lastAssistant?.meta?.mood as NemoMood) ?? 'happy');
   const name = me.data?.profile.name ?? '';
   const insightAsks = useMemo(() => (snap.data?.insights ?? []).filter((i) => i.ask).slice(0, 2).map((i) => i.ask!), [snap.data]);
-  const starters = useMemo(() => [...new Set([...insightAsks, ...STARTERS])].slice(0, 6), [insightAsks]);
+  const starters = useMemo(() => {
+    const list = [...new Set([...insightAsks, ...STARTERS])].slice(0, 5);
+    list.splice(Math.min(2, list.length), 0, HINGLISH_STARTER);
+    return list;
+  }, [insightAsks]);
+  const lang = languageOf(me.data?.profile.language);
+  const cycleLang = async () => {
+    const order: Language[] = ['auto', 'hinglish', 'en'];
+    const next = order[(order.indexOf(lang) + 1) % order.length];
+    haptic('select');
+    const l = LANGUAGES.find((x) => x.key === next)!;
+    toast({ title: next === 'auto' ? 'Nemo will match your language' : `Nemo will reply in ${l.label}`, body: l.hint, tone: 'info' });
+    try {
+      await saveLanguage(qc, next);
+    } catch (e: any) {
+      void qc.invalidateQueries({ queryKey: ['me'] });
+      toast({ title: 'Couldn’t change language', body: e.message, tone: 'warn' });
+    }
+  };
   const empty = !messages.length && !conv.isLoading;
 
   return (
@@ -159,6 +181,9 @@ export default function ChatScreen() {
           </Text>
           {!empty ? <Text style={{ fontFamily: F.semi, fontSize: 11.5, color: sending ? C.mintDeep : C.ink3 }}>{sending ? 'thinking…' : v.state === 'listening' ? 'listening…' : 'your money companion'}</Text> : null}
         </View>
+        <PressScale onPress={cycleLang} hapticKind={false} accessibilityLabel={`Reply language: ${LANGUAGES.find((x) => x.key === lang)?.label}. Tap to change.`} style={{ height: 30, minWidth: 44, paddingHorizontal: 9, borderRadius: R.pill, alignItems: 'center', justifyContent: 'center', backgroundColor: lang === 'hinglish' ? C.sunTint : lang === 'en' ? C.paper2 : C.mintWash, borderWidth: 1.5, borderColor: lang === 'hinglish' ? C.sun : lang === 'en' ? C.line : C.mint }}>
+          <Text style={{ fontFamily: F.bold, fontSize: 12, color: lang === 'hinglish' ? '#6B5214' : lang === 'en' ? C.ink2 : C.mintInk }}>{LANGUAGES.find((x) => x.key === lang)?.short}</Text>
+        </PressScale>
         <IconButton label={voiceReplies ? 'Turn off spoken replies' : 'Read replies aloud'} tone="clear" onPress={() => { setVoiceReplies((x) => !x); stopSpeaking(); haptic('select'); }}>
           {voiceReplies ? <Volume2 size={19} color={C.mintDeep} /> : <VolumeX size={19} color={C.ink3} />}
         </IconButton>
@@ -185,7 +210,7 @@ export default function ChatScreen() {
               <Text style={{ fontFamily: F.display, fontSize: 32, letterSpacing: -0.8, color: C.ink, marginTop: 6 }}>{name ? `Hey ${name}!` : 'Hey there!'}</Text>
               <Squiggle width={110} style={{ marginTop: 2 }} />
               <Txt v="body" center color={C.ink2} style={{ marginTop: 10, paddingHorizontal: 18 }}>
-                Ask me anything about your money. I answer from your real numbers — and say so when I don’t know.
+                Ask me anything about your money — English ya Hinglish, dono chalega. I answer from your real numbers, and say so when I don’t know.
               </Txt>
             </View>
             <Text style={{ fontFamily: F.displayItalic, fontSize: 15, color: C.ink2, textAlign: 'center', marginTop: 22 }}>pick a note, or ask your own…</Text>
@@ -312,7 +337,7 @@ function AssistantMessage({ m, fresh, isLast, speaking, onSpeak, onSuggest, onTy
         {done ? (
           <>
             {(meta.cards ?? []).map((c, i) => (
-              <ChatCard key={i} card={c} />
+              <ChatCard key={i} card={c} messageId={m.id} />
             ))}
             <Animated.View entering={FadeIn.delay(150)} style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 6, marginTop: 8 }}>
               {meta.grounded?.length ? (

@@ -1,14 +1,22 @@
+import { useState } from 'react';
 import { Text, View } from 'react-native';
-import Animated, { FadeInUp } from 'react-native-reanimated';
+import Animated, { FadeIn, FadeInUp } from 'react-native-reanimated';
 import { router } from 'expo-router';
-import { Bar, CatIcon, Est, PressScale } from './ui';
+import { useQueryClient } from '@tanstack/react-query';
+import { Moon } from 'lucide-react-native';
+import { Bar, CatIcon, Est, PressScale, toast } from './ui';
 import { StackedBar } from './charts';
 import { CoinJar } from './CoinJar';
+import { Nemo } from './nemo/Nemo';
+import { api, useAuth } from '@/lib/api';
+import { usePauses, type Pause } from '@/lib/queries';
+import { remindOptions, schedulePauseReminder, untilLabel, type RemindOption } from '@/lib/pauses';
+import { haptic } from '@/lib/haptics';
 import { money, moneyShort, shortDate } from '@/lib/format';
 import { C, F, R, cat } from '@/theme';
 
 /** Rich, tappable cards that Nemo attaches to answers — the numbers behind the words. */
-export function ChatCard({ card }: { card: { type: string; data: any } }) {
+export function ChatCard({ card, messageId }: { card: { type: string; data: any }; messageId?: string }) {
   const d = card.data ?? {};
   const body = (() => {
     switch (card.type) {
@@ -135,6 +143,7 @@ export function ChatCard({ card }: { card: { type: string; data: any } }) {
               {d.dailyAllowanceAfter != null ? <Kv k="Per day after" v={money(d.dailyAllowanceAfter)} /> : null}
             </View>
             <Text style={[sub, { marginTop: 8 }]}>Based on your {d.basis} for the next {d.daysLeft} days.</Text>
+            {d.amount > 0 && v !== 'unknown' ? <SleepOnIt item={d.item} amount={d.amount} verdict={v} messageId={messageId} /> : null}
           </View>
         );
       }
@@ -179,6 +188,89 @@ export function ChatCard({ card }: { card: { type: string; data: any } }) {
   return (
     <Animated.View entering={FadeInUp.delay(200).springify().damping(18)} style={{ backgroundColor: C.card, borderRadius: R.lg, padding: 14, borderWidth: 1, borderColor: C.lineSoft, marginTop: 8 }}>
       {body}
+    </Animated.View>
+  );
+}
+
+/**
+ * "Sleep on it": park the purchase and let Nemo ask again later, with what
+ * skipping it would do for a savings goal. Once parked, the card shows its state.
+ */
+function SleepOnIt({ item, amount, verdict, messageId }: { item?: string; amount: number; verdict: string; messageId?: string }) {
+  const qc = useQueryClient();
+  const isDemo = useAuth((s) => s.isDemo);
+  const pauses = usePauses();
+  const [open, setOpen] = useState(false);
+  const [busy, setBusy] = useState<string | null>(null);
+  const existing = messageId ? pauses.data?.find((p) => p.message_id === messageId) : undefined;
+  const label = item?.trim() || 'this purchase';
+
+  const park = async (opt: RemindOption) => {
+    setBusy(opt.key);
+    try {
+      const p = await api<Pause>('/pauses', { body: { item: label, amount, remindAt: opt.at().toISOString(), messageId: messageId && !messageId.startsWith('tmp') ? messageId : null } });
+      const scheduled = await schedulePauseReminder(p);
+      qc.setQueryData<Pause[]>(['pauses'], (old) => [p, ...(old ?? []).filter((x) => x.id !== p.id)]);
+      void qc.invalidateQueries({ queryKey: ['pauses'] });
+      haptic('success');
+      toast({
+        title: `Sleeping on it ${opt.key === 'demo' ? 'for 30 seconds' : opt.label.toLowerCase()} 🌙`,
+        body: scheduled ? 'I’ll nudge you then — even if the app is closed.' : 'It’s waiting on your home screen whenever you’re ready to decide.',
+        tone: 'good',
+      });
+      setOpen(false);
+    } catch (e: any) {
+      haptic('error');
+      toast({ title: 'Couldn’t set that up', body: e.message, tone: 'warn' });
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  if (existing) {
+    const waiting = existing.status === 'waiting';
+    const g = existing.impact.goal;
+    return (
+      <PressScale onPress={() => router.push(`/pause/${existing.id}`)} scaleTo={0.98} style={{ marginTop: 12, flexDirection: 'row', alignItems: 'center', gap: 10, backgroundColor: waiting ? C.night : existing.status === 'skipped' ? C.mintWash : C.paper2, borderRadius: R.md, paddingVertical: 8, paddingLeft: 6, paddingRight: 12 }}>
+        <Nemo size={36} mood={waiting ? 'sleepy' : existing.status === 'skipped' ? 'proud' : 'happy'} shadow={false} interactive={false} still />
+        <View style={{ flex: 1 }}>
+          <Text style={{ fontFamily: F.bold, fontSize: 13.5, color: waiting ? '#fff' : C.ink }}>
+            {waiting ? `Sleeping on the ${label}` : existing.status === 'skipped' ? `You skipped it${g ? ` · ${money(existing.amount)} → ${g.emoji} ${g.name}` : ''}` : 'You decided to buy it'}
+          </Text>
+          <Text style={{ fontFamily: F.semi, fontSize: 11.5, color: waiting ? 'rgba(255,255,255,0.7)' : C.ink2, marginTop: 1 }}>
+            {waiting ? (untilLabel(existing.remind_at) === 'now' ? 'Ready when you are — tap to decide' : `I’ll ask you ${untilLabel(existing.remind_at)}`) : 'Tap to see the details'}
+          </Text>
+        </View>
+        <Text style={{ fontFamily: F.bold, fontSize: 12.5, color: waiting ? C.sun : C.mintInk }}>{waiting ? 'Decide →' : '→'}</Text>
+      </PressScale>
+    );
+  }
+
+  if (!open)
+    return (
+      <PressScale onPress={() => setOpen(true)} scaleTo={0.98} accessibilityLabel={`Sleep on it: remind me later about ${label}`} style={{ marginTop: 12, flexDirection: 'row', alignItems: 'center', gap: 10, backgroundColor: verdict === 'yes' ? C.paper : C.night, borderRadius: R.md, paddingVertical: 10, paddingHorizontal: 12, borderWidth: verdict === 'yes' ? 1.5 : 0, borderColor: C.line }}>
+        <Moon size={18} color={verdict === 'yes' ? C.ink : C.sun} fill={verdict === 'yes' ? 'transparent' : C.sun} />
+        <View style={{ flex: 1 }}>
+          <Text style={{ fontFamily: F.bold, fontSize: 14, color: verdict === 'yes' ? C.ink : '#fff' }}>Sleep on it</Text>
+          <Text style={{ fontFamily: F.semi, fontSize: 11.5, color: verdict === 'yes' ? C.ink2 : 'rgba(255,255,255,0.7)', marginTop: 1 }}>I’ll ask again later — and show what skipping it does for your goals</Text>
+        </View>
+      </PressScale>
+    );
+
+  return (
+    <Animated.View entering={FadeIn} style={{ marginTop: 12, backgroundColor: C.night, borderRadius: R.md, padding: 12 }}>
+      <Text style={{ fontFamily: F.displayItalic, fontSize: 14.5, color: '#fff', marginBottom: 10 }}>When should I ask you again?</Text>
+      <View style={{ flexDirection: 'row', gap: 8 }}>
+        {remindOptions(isDemo).map((o) => (
+          <PressScale key={o.key} disabled={!!busy} onPress={() => park(o)} style={{ flex: 1, minHeight: 54, borderRadius: R.sm, backgroundColor: o.key === 'demo' ? 'rgba(255,197,61,0.16)' : C.night2, borderWidth: 1, borderColor: o.key === 'demo' ? 'rgba(255,197,61,0.5)' : 'rgba(255,255,255,0.12)', alignItems: 'center', justifyContent: 'center', opacity: busy && busy !== o.key ? 0.5 : 1 }}>
+            <Text style={{ fontFamily: F.bold, fontSize: 13.5, color: '#fff' }}>{busy === o.key ? '…' : o.label}</Text>
+            <Text style={{ fontFamily: F.semi, fontSize: 11, color: o.key === 'demo' ? C.sun : 'rgba(255,255,255,0.6)', marginTop: 2 }}>{o.sub}</Text>
+          </PressScale>
+        ))}
+      </View>
+      <PressScale onPress={() => setOpen(false)} hapticKind={false} style={{ alignSelf: 'center', marginTop: 8, padding: 4 }}>
+        <Text style={{ fontFamily: F.semi, fontSize: 12, color: 'rgba(255,255,255,0.6)' }}>Never mind</Text>
+      </PressScale>
     </Animated.View>
   );
 }

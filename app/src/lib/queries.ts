@@ -51,13 +51,37 @@ export type Profile = {
   monthlyBudget?: number | null;
   onboarding?: { completed?: boolean; sections?: Record<string, 'done' | 'skipped' | 'partial'>; mode?: 'manual' | 'voice' };
   notifications?: Record<string, boolean>;
+  language?: Language;
+};
+
+/** How Nemo replies: mirror the user, always English, or always Hinglish. */
+export type Language = 'auto' | 'en' | 'hinglish';
+
+export type PauseImpact = {
+  goal: { id: string; name: string; emoji: string; saved: number; target: number } | null;
+  daysCloser: number | null;
+  pctOfGoal: number | null;
+  completesGoal: boolean;
+  pace: { monthly: number; basis: 'goal' | 'plan' } | null;
+};
+export type Pause = {
+  id: string;
+  item: string;
+  amount: number;
+  goal_id: string | null;
+  message_id: string | null;
+  remind_at: string;
+  status: 'waiting' | 'skipped' | 'bought';
+  decided_at: string | null;
+  created_at: string;
+  impact: PauseImpact;
 };
 
 export type ChatMessage = {
   id: string;
   role: 'user' | 'assistant';
   content: string;
-  meta?: { mood?: string; cards?: { type: string; data: any }[]; suggestions?: string[]; grounded?: string[] } | null;
+  meta?: { mood?: string; cards?: { type: string; data: any }[]; suggestions?: string[]; grounded?: string[]; lang?: 'en' | 'hi' } | null;
   created_at: string;
   pending?: boolean;
 };
@@ -80,11 +104,13 @@ export const useConversations = () =>
 export const useConversation = (id?: string) =>
   useQuery({ queryKey: ['conversation', id], queryFn: () => api<{ id: string; title: string; messages: ChatMessage[] }>(`/conversations/${id}`), enabled: !!id && id !== 'new' });
 export const useStatements = () => useQuery({ queryKey: ['statements'], queryFn: () => api<any[]>('/statements') });
+export const usePauses = () => useQuery({ queryKey: ['pauses'], queryFn: () => api<Pause[]>('/pauses') });
+export const usePause = (id?: string) => useQuery({ queryKey: ['pause', id], queryFn: () => api<Pause>(`/pauses/${id}`), enabled: !!id });
 
 /** Everything that feeds the dashboard and Nemo's answers. Invalidate after any money change. */
 export function invalidateMoney(qc = queryClient) {
   return Promise.all(
-    [['snapshot'], ['tx'], ['incomes'], ['goals'], ['budgets'], ['nemo-home'], ['me']].map((k) => qc.invalidateQueries({ queryKey: k })),
+    [['snapshot'], ['tx'], ['incomes'], ['goals'], ['budgets'], ['nemo-home'], ['me'], ['pauses'], ['pause']].map((k) => qc.invalidateQueries({ queryKey: k })),
   );
 }
 

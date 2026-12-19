@@ -5,7 +5,8 @@ import { Screen } from '@/components/Screen';
 import { ChipRow } from '@/components/OnboardingKit';
 import { Button, Field, Txt, toast } from '@/components/ui';
 import { api, ApiError, useAuth } from '@/lib/api';
-import { invalidateMoney, useMe } from '@/lib/queries';
+import { invalidateMoney, useMe, type Language } from '@/lib/queries';
+import { LANGUAGES, languageOf } from '@/lib/language';
 import { AGE_RANGES, EMPLOYMENT } from '@/lib/onboarding';
 import { CURRENCIES, setCurrency } from '@/lib/format';
 import { haptic } from '@/lib/haptics';
@@ -20,6 +21,7 @@ export default function ProfileSettings() {
   const [employment, setEmp] = useState<string | undefined>();
   const [occupation, setOcc] = useState('');
   const [currency, setCur] = useState('INR');
+  const [language, setLanguage] = useState<Language>('auto');
   const [errors, setErrors] = useState<Record<string, string | null>>({});
   const [saving, setSaving] = useState(false);
 
@@ -32,6 +34,7 @@ export default function ProfileSettings() {
     setEmp(p.employment);
     setOcc(p.occupation ?? '');
     setCur(p.currency ?? 'INR');
+    setLanguage(languageOf(p.language));
   }, [me.data]);
 
   const save = async () => {
@@ -40,7 +43,7 @@ export default function ProfileSettings() {
     setErrors({});
     try {
       if (!isDemo && email !== me.data?.user.email) await api('/me', { method: 'PATCH', body: { email } });
-      await api('/profile', { method: 'PATCH', body: { name: name.trim(), ageRange, employment, occupation: occupation.trim() || null, currency } });
+      await api('/profile', { method: 'PATCH', body: { name: name.trim(), ageRange, employment, occupation: occupation.trim() || null, currency, language } });
       setCurrency(currency);
       haptic('success');
       await invalidateMoney(qc);
@@ -67,6 +70,11 @@ export default function ProfileSettings() {
         <View style={{ gap: 10 }}>
           <Txt v="label">Work</Txt>
           <ChipRow options={EMPLOYMENT} value={employment} onChange={setEmp} />
+        </View>
+        <View style={{ gap: 10 }}>
+          <Txt v="label">Nemo talks in</Txt>
+          <ChipRow options={LANGUAGES.map((l) => ({ key: l.key, label: l.label }))} value={language} onChange={(v) => setLanguage(v as Language)} />
+          <Txt v="bodySm">{LANGUAGES.find((l) => l.key === language)?.hint}</Txt>
         </View>
         <View style={{ gap: 10 }}>
           <Txt v="label">Currency</Txt>

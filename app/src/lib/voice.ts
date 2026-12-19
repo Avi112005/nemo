@@ -5,11 +5,16 @@ import * as Speech from 'expo-speech';
 import { RecordingPresets, requestRecordingPermissionsAsync, setAudioModeAsync, useAudioRecorder, useAudioRecorderState } from 'expo-audio';
 import { upload } from './api';
 
-/** Nemo's voice: slightly warm, a touch quicker than default. Numbers kept intact. */
+/**
+ * Nemo's voice: slightly warm, a touch quicker than default. Numbers kept intact.
+ * Devanagari is read by the Hindi voice; Roman-script Hinglish sounds most natural
+ * in the Indian-English voice, which pronounces Hindi words the way people type them.
+ */
 export function speak(text: string, opts: { onStart?: () => void; onDone?: () => void } = {}) {
   Speech.stop();
-  const clean = text.replace(/\*\*/g, '').replace(/[•\-]\s/g, '').replace(/[🫙🎯👋💸🧾😊🏖️👟🌱]/gu, '');
-  Speech.speak(clean, { language: 'en-IN', rate: Platform.OS === 'ios' ? 0.52 : 1.02, pitch: 1.08, onStart: opts.onStart, onDone: opts.onDone, onStopped: opts.onDone, onError: opts.onDone });
+  const clean = text.replace(/\*\*/g, '').replace(/[•\-]\s/g, '').replace(/\p{Extended_Pictographic}\uFE0F?/gu, '');
+  const language = /[\u0900-\u097F]/.test(clean) ? 'hi-IN' : 'en-IN';
+  Speech.speak(clean, { language, rate: Platform.OS === 'ios' ? 0.52 : 1.02, pitch: 1.08, onStart: opts.onStart, onDone: opts.onDone, onStopped: opts.onDone, onError: opts.onDone });
 }
 export const stopSpeaking = () => Speech.stop();
 

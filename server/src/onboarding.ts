@@ -18,19 +18,19 @@ export async function parseSection(section: string, transcript: string, currency
   const schema = SECTION_SCHEMAS[section];
   if (!schema) throw new Error('unknown section');
   if (!llmEnabled()) return fallbackParse(section, transcript);
-  const sys = `Extract structured data from a person's spoken answer during financial onboarding. Currency is ${currency}. Convert spoken numbers to plain numbers ("20k" = 20000, "1.2 lakh" = 120000, "eight thousand" = 8000). Only fill what the person actually said; use null otherwise. Return JSON matching: ${schema}`;
+  const sys = `Extract structured data from a person's spoken answer during financial onboarding. Currency is ${currency}. The answer may be in English, Hindi or Hinglish ("kiraya 20 hazaar", "assi hazaar salary", "khane pe 8k") — understand all of them, but write any text fields (names, labels) in English or Roman script. Convert spoken numbers to plain numbers ("20k" = 20000, "1.2 lakh" = 120000, "eight thousand" = 8000, "bees hazaar" = 20000). Only fill what the person actually said; use null otherwise. Return JSON matching: ${schema}`;
   return chatJson(sys, transcript, { fast: true, maxTokens: 800 });
 }
 
 export function spokenNumber(s: string): number | null {
-  const m = s.toLowerCase().replace(/,/g, '').match(/(\d+(?:\.\d+)?)\s*(k|thousand|lakh|lakhs|lac|l|crore|cr|million|m)?\b/);
+  const m = s.toLowerCase().replace(/,/g, '').match(/(\d+(?:\.\d+)?)\s*(k|thousand|hazaar|hazar|hajar|lakh|lakhs|lac|l|crore|cr|million|m)?\b/);
   if (!m) return null;
-  const mult: Record<string, number> = { k: 1e3, thousand: 1e3, lakh: 1e5, lakhs: 1e5, lac: 1e5, l: 1e5, crore: 1e7, cr: 1e7, million: 1e6, m: 1e6 };
+  const mult: Record<string, number> = { k: 1e3, thousand: 1e3, hazaar: 1e3, hazar: 1e3, hajar: 1e3, lakh: 1e5, lakhs: 1e5, lac: 1e5, l: 1e5, crore: 1e7, cr: 1e7, million: 1e6, m: 1e6 };
   return Math.round(Number(m[1]) * (m[2] ? mult[m[2]] : 1));
 }
 
 function after(t: string, words: RegExp) {
-  const m = t.match(new RegExp(`(?:${words.source})[^\\d]{0,25}(\\d[\\d,.]*\\s*(?:k|thousand|lakhs?|lac|crore|million)?)`, 'i'));
+  const m = t.match(new RegExp(`(?:${words.source})[^\\d]{0,25}(\\d[\\d,.]*\\s*(?:k|thousand|hazaar|hazar|lakhs?|lac|crore|million)?)`, 'i'));
   return m ? spokenNumber(m[1]) : null;
 }
 
@@ -54,9 +54,9 @@ function fallbackParse(section: string, t: string): any {
       };
     case 'expenses':
       return {
-        housing: after(t, /rent|housing|emi on house/),
-        groceries: after(t, /groceries|grocery/),
-        dining: after(t, /eating out|food delivery|dining|swiggy|zomato/),
+        housing: after(t, /rent|housing|emi on house|kiraya|kiraaya/),
+        groceries: after(t, /groceries|grocery|ration|sabzi/),
+        dining: after(t, /eating out|food delivery|dining|swiggy|zomato|khana|khane/),
         transport: after(t, /transport|travel|commute|fuel|petrol|cab/),
         bills: after(t, /bills|utilities|electricity|phone/),
         shopping: after(t, /shopping|clothes/),

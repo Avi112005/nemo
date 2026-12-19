@@ -1,7 +1,8 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { RefreshControl, ScrollView, Text, View, useWindowDimensions } from 'react-native';
 import Animated, { Extrapolation, FadeInDown, FadeInRight, interpolate, useAnimatedScrollHandler, useAnimatedStyle, useSharedValue, type SharedValue } from 'react-native-reanimated';
 import { BlurView } from 'expo-blur';
+import { useQueryClient } from '@tanstack/react-query';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { router } from 'expo-router';
 import { ArrowRight, ChevronLeft, ChevronRight, Plus } from 'lucide-react-native';
@@ -13,7 +14,8 @@ import { TxRow } from '@/components/TxRow';
 import { Receipt } from '@/components/Receipt';
 import { PaceChart, StackedBar } from '@/components/charts';
 import { Bar, CatIcon, Card, ErrorState, Est, IconButton, PressScale, Skeleton, Txt } from '@/components/ui';
-import { useNemoHome, useSnapshot, useTransactions, type Insight, type Snapshot } from '@/lib/queries';
+import { useNemoHome, usePauses, useSnapshot, useTransactions, type Insight, type Snapshot } from '@/lib/queries';
+import { untilLabel } from '@/lib/pauses';
 import { money, moneyShort, monthLabel, shiftMonth } from '@/lib/format';
 import { C, F, R, cat, shadow } from '@/theme';
 
@@ -26,6 +28,7 @@ export default function Home() {
   const home = useNemoHome();
   const recent = useTransactions({ month: snap.data?.month, limit: '5' });
   const [refreshing, setRefreshing] = useState(false);
+  const qc = useQueryClient();
   const s = snap.data;
   const scrollY = useSharedValue(0);
   const onScroll = useAnimatedScrollHandler((e) => {
@@ -34,7 +37,7 @@ export default function Home() {
 
   const refresh = async () => {
     setRefreshing(true);
-    await Promise.all([snap.refetch(), home.refetch(), recent.refetch()]);
+    await Promise.all([snap.refetch(), home.refetch(), recent.refetch(), qc.invalidateQueries({ queryKey: ['pauses'] })]);
     setRefreshing(false);
   };
 
@@ -92,6 +95,7 @@ export default function Home() {
         <>
           <Hero s={s} width={width - 36} />
           <NemoNudge mood={(home.data?.mood as NemoMood) ?? 'happy'} line={home.data?.line} />
+          <Paused />
           {s.insights.length ? <Insights items={s.insights} /> : null}
           <Breakdown s={s} />
           <Goals s={s} />
@@ -238,6 +242,60 @@ function NemoNudge({ mood, line }: { mood: NemoMood; line?: string }) {
     </Animated.View>
   );
 }
+
+/** Purchases the user chose to sleep on — a night-sky ticket with a countdown. */
+function Paused() {
+  const pauses = usePauses();
+  const [, tick] = useState(0);
+  const waiting = (pauses.data ?? []).filter((p) => p.status === 'waiting');
+  // Re-render each 20s so "in 30 sec" flips to "decide now" without a refresh.
+  useEffect(() => {
+    if (!waiting.length) return;
+    const t = setInterval(() => tick((n) => n + 1), 20_000);
+    return () => clearInterval(t);
+  }, [waiting.length]);
+  if (!waiting.length) return null;
+  return (
+    <View style={{ marginTop: 12, gap: 8 }}>
+      {waiting.slice(0, 2).map((p, i) => {
+        const when = untilLabel(p.remind_at);
+        const ready = when === 'now';
+        const g = p.impact.goal;
+        return (
+          <Animated.View key={p.id} entering={FadeInDown.delay(140 + i * 60)}>
+            <PressScale onPress={() => router.push(`/pause/${p.id}`)} accessibilityLabel={`Sleeping on ${p.item}, ${money(p.amount)}. ${ready ? 'Ready to decide' : `Reminder ${when}`}`} style={{ flexDirection: 'row', alignItems: 'center', gap: 6, backgroundColor: C.night, borderRadius: 22, paddingVertical: 8, paddingLeft: 4, paddingRight: 14, overflow: 'hidden', ...shadow(1) }}>
+              {/* a few stars */}
+              {[
+                [18, 8],
+                [64, 30],
+                [210, 10],
+                [150, 42],
+              ].map(([x, y], k) => (
+                <View key={k} style={{ position: 'absolute', left: `${(x / 300) * 100}%`, top: y, width: 3, height: 3, borderRadius: 2, backgroundColor: 'rgba(255,255,255,0.35)' }} />
+              ))}
+              <Nemo size={54} mood={ready ? 'thinking' : 'sleepy'} shadow={false} interactive={false} />
+              <View style={{ flex: 1 }}>
+                <Text style={{ fontFamily: F.displayItalic, fontSize: 12.5, color: 'rgba(255,255,255,0.65)' }}>sleeping on it</Text>
+                <Text numberOfLines={1} style={{ fontFamily: F.bold, fontSize: 15, color: '#fff', marginTop: 1 }}>
+                  {cap(p.item)} · {money(p.amount)}
+                </Text>
+                {g ? (
+                  <Text numberOfLines={1} style={{ fontFamily: F.semi, fontSize: 11.5, color: C.mint, marginTop: 2 }}>
+                    {p.impact.daysCloser ? `skip it → ${g.emoji} ${p.impact.daysCloser} day${p.impact.daysCloser === 1 ? '' : 's'} closer` : `skip it → ${g.emoji} ${g.name}`}
+                  </Text>
+                ) : null}
+              </View>
+              <View style={{ alignItems: 'center', backgroundColor: ready ? C.sun : 'rgba(255,255,255,0.1)', borderRadius: R.pill, paddingHorizontal: 11, paddingVertical: 6 }}>
+                <Text style={{ fontFamily: F.bold, fontSize: 12, color: ready ? C.ink : '#fff' }}>{ready ? 'Decide' : when}</Text>
+              </View>
+            </PressScale>
+          </Animated.View>
+        );
+      })}
+    </View>
+  );
+}
+const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 
 const NOTE = {
   warn: { bg: '#FFE9E4', tape: 'rgba(242,103,90,0.35)', fg: '#8E2C22' },

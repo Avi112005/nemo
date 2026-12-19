@@ -19,12 +19,12 @@ const shiftDay = (iso: string, d: number) => {
   return `${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, '0')}-${String(t.getDate()).padStart(2, '0')}`;
 };
 
-export function TxForm({ existing, presetType = 'expense' }: { existing?: Tx; presetType?: 'expense' | 'income' }) {
+export function TxForm({ existing, presetType = 'expense', preset }: { existing?: Tx; presetType?: 'expense' | 'income'; preset?: { amount?: number; description?: string; category?: string } }) {
   const qc = useQueryClient();
   const [type, setType] = useState<'expense' | 'income'>(existing?.type ?? presetType);
-  const [amount, setAmount] = useState<number | undefined>(existing?.amount);
-  const [category, setCategory] = useState<string | null>(existing?.category ?? null);
-  const [description, setDescription] = useState(existing?.description ?? '');
+  const [amount, setAmount] = useState<number | undefined>(existing?.amount ?? preset?.amount);
+  const [category, setCategory] = useState<string | null>(existing?.category ?? (preset?.category && CAT[preset.category] ? preset.category : null));
+  const [description, setDescription] = useState(existing?.description ?? preset?.description ?? '');
   const [date, setDate] = useState(existing?.date ?? isoToday());
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);

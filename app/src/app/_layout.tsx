@@ -100,6 +100,7 @@ export default function RootLayout() {
                 <Stack.Screen name="income" options={sheet} />
                 <Stack.Screen name="budget" options={sheet} />
                 <Stack.Screen name="goal" options={sheet} />
+                <Stack.Screen name="pause" options={sheet} />
               </Stack.Protected>
             </Stack>
             <PaperGrain />

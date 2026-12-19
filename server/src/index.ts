@@ -8,7 +8,8 @@ import bcrypt from 'bcryptjs';
 import { z } from 'zod';
 import { initDb, q, one } from './db.js';
 import { computeSnapshot, loadUserData, fmt } from './finance.js';
-import { askNemo, conversationMemoryLine } from './nemo.js';
+import { askNemo, conversationMemoryLine, languagePref } from './nemo.js';
+import { pauseImpact } from './pauses.js';
 import { readPdf, parseStatement, summarise, StatementError } from './statement.js';
 import { parseSection } from './onboarding.js';
 import { transcribe, llmEnabled, chat } from './llm.js';
@@ -82,7 +83,7 @@ const auth = async (c: Context<Env>, next: () => Promise<void>) => {
   }
   await next();
 };
-for (const p of ['/me', '/me/*', '/profile', '/onboarding/*', '/voice/*', '/incomes', '/incomes/*', '/transactions', '/transactions/*', '/budgets', '/budgets/*', '/goals', '/goals/*', '/snapshot', '/history', '/statements', '/statements/*', '/chat', '/conversations', '/conversations/*', '/nemo/*'])
+for (const p of ['/me', '/me/*', '/profile', '/onboarding/*', '/voice/*', '/incomes', '/incomes/*', '/transactions', '/transactions/*', '/budgets', '/budgets/*', '/goals', '/goals/*', '/snapshot', '/history', '/statements', '/statements/*', '/chat', '/conversations', '/conversations/*', '/nemo/*', '/pauses', '/pauses/*'])
   app.use(p, auth);
 
 // ------------------------------------------------------------------ account & profile
@@ -165,7 +166,9 @@ app.post('/voice/transcribe', async (c) => {
   if (!(file instanceof File)) return c.json({ error: 'No audio received.' }, 400);
   if (file.size < 1200) return c.json({ error: "I didn't catch that — hold the mic a little longer." }, 422);
   try {
-    const text = await transcribe(file, file.name || 'audio.m4a');
+    // Hinglish/auto users get language detection; English-only users stay pinned to English.
+    const p = await one<{ data: any }>('select data from profiles where user_id=$1', [c.get('userId')]);
+    const text = await transcribe(file, file.name || 'audio.m4a', languagePref(p?.data ?? {}) === 'en' ? 'en' : 'mixed');
     if (!text) return c.json({ error: "I didn't catch that. Try again a bit closer to the mic." }, 422);
     return c.json({ text });
   } catch (e) {
@@ -336,6 +339,96 @@ app.patch('/goals/:id', async (c) => {
 });
 app.delete('/goals/:id', async (c) => {
   await q('delete from goals where id=$1 and user_id=$2', [c.req.param('id'), c.get('userId')]);
+  return c.json({ ok: true });
+});
+
+// ------------------------------------------------------------------ sleep on it
+
+const pauseCols = `id,item,amount,goal_id,message_id,remind_at,status,decided_at,created_at,outcome`;
+/** Waiting pauses get live maths; decided ones show what actually happened. */
+const withImpact = (r: any, data: Awaited<ReturnType<typeof loadUserData>>) => {
+  const { outcome, ...rest } = r;
+  return { ...rest, impact: r.status !== 'waiting' && outcome ? outcome : pauseImpact(data, r.amount, r.goal_id) };
+};
+
+/** Paused purchases, each with live "what skipping it does for your goal" maths. */
+app.get('/pauses', async (c) => {
+  const id = c.get('userId');
+  const [rows, data] = await Promise.all([
+    q<any>(`select ${pauseCols} from pauses where user_id=$1 and (status='waiting' or decided_at > now() - interval '30 days') order by (status='waiting') desc, remind_at`, [id]),
+    loadUserData(id),
+  ]);
+  return c.json(rows.map((r) => withImpact(r, data)));
+});
+
+app.get('/pauses/:id', async (c) => {
+  const id = c.get('userId');
+  const row = await one<any>(`select ${pauseCols} from pauses where id=$1 and user_id=$2`, [c.req.param('id'), id]);
+  if (!row) return c.json({ error: 'This reminder no longer exists.' }, 404);
+  return c.json(withImpact(row, await loadUserData(id)));
+});
+
+app.post('/pauses', async (c) => {
+  const id = c.get('userId');
+  const b = z
+    .object({
+      item: z.string().trim().min(1).max(60),
+      amount: z.number().positive().max(1e9),
+      remindAt: z.string().datetime({ offset: true }),
+      messageId: z.string().uuid().nullable().optional(),
+    })
+    .parse(await c.req.json());
+  const at = new Date(b.remindAt);
+  if (at.getTime() < Date.now() + 10_000 || at.getTime() > Date.now() + 31 * 864e5) return c.json({ error: 'Pick a reminder time within the next month.' }, 400);
+  if (b.messageId) {
+    const dupe = await one<any>(`select ${pauseCols} from pauses where user_id=$1 and message_id=$2 and status='waiting'`, [id, b.messageId]);
+    if (dupe) return c.json(withImpact(dupe, await loadUserData(id)));
+  }
+  const data = await loadUserData(id);
+  const impact = pauseImpact(data, b.amount);
+  const [row] = await q<any>(`insert into pauses(user_id,item,amount,goal_id,message_id,remind_at) values($1,$2,$3,$4,$5,$6) returning ${pauseCols}`, [
+    id,
+    b.item,
+    b.amount,
+    impact.goal?.id ?? null,
+    b.messageId ?? null,
+    at.toISOString(),
+  ]);
+  return c.json(withImpact(row, data));
+});
+
+/** Decide: skip it (the money goes to the goal) or buy it after all. */
+app.post('/pauses/:id/decide', async (c) => {
+  const id = c.get('userId');
+  const { decision } = z.object({ decision: z.enum(['skip', 'buy']) }).parse(await c.req.json());
+  const row = await one<any>(`select ${pauseCols} from pauses where id=$1 and user_id=$2`, [c.req.param('id'), id]);
+  if (!row) return c.json({ error: 'This reminder no longer exists.' }, 404);
+  if (row.status !== 'waiting') return c.json({ error: `You already decided — you ${row.status === 'skipped' ? 'skipped' : 'bought'} it.` }, 409);
+  const data = await loadUserData(id);
+  const impact = pauseImpact(data, row.amount, row.goal_id);
+  let goal: any = null;
+  let justCompleted = false;
+  if (decision === 'skip' && impact.goal) {
+    [goal] = await q<any>(`update goals set saved = saved + $3 where id=$1 and user_id=$2 returning id,name,emoji,target,saved,completed_at`, [impact.goal.id, id, row.amount]);
+    if (goal && goal.saved >= goal.target && !goal.completed_at) {
+      await q('update goals set completed_at=now() where id=$1', [goal.id]);
+      justCompleted = true;
+    }
+  }
+  // Freeze what happened: days-closer from before the top-up, the jar's level after it.
+  const outcome = { ...impact, goal: impact.goal ? { ...impact.goal, saved: goal?.saved ?? impact.goal.saved } : null };
+  const [updated] = await q<any>(`update pauses set status=$3, decided_at=now(), goal_id=coalesce($4, goal_id), outcome=$5 where id=$1 and user_id=$2 returning ${pauseCols}`, [
+    row.id,
+    id,
+    decision === 'skip' ? 'skipped' : 'bought',
+    impact.goal?.id ?? null,
+    JSON.stringify(outcome),
+  ]);
+  return c.json({ pause: withImpact(updated, data), goal, justCompleted });
+});
+
+app.delete('/pauses/:id', async (c) => {
+  await q('delete from pauses where id=$1 and user_id=$2', [c.req.param('id'), c.get('userId')]);
   return c.json({ ok: true });
 });
 
@@ -526,7 +619,7 @@ app.post('/chat', async (c) => {
   const memory = (await q<{ summary: string }>(`select summary from conversations where user_id=$1 and id<>$2 and summary is not null order by updated_at desc limit 4`, [id, convId])).map((r) => r.summary);
   const data = await loadUserData(id);
   const reply = await askNemo(data, history, memory);
-  const meta = { mood: reply.mood, cards: reply.cards, suggestions: reply.suggestions, grounded: reply.grounded };
+  const meta = { mood: reply.mood, cards: reply.cards, suggestions: reply.suggestions, grounded: reply.grounded, lang: reply.lang };
   const [asst] = await q('insert into messages(conversation_id,role,content,meta) values($1,$2,$3,$4) returning id,role,content,meta,created_at', [convId, 'assistant', reply.text, JSON.stringify(meta)]);
   const conv = await one<{ title: string }>('select title from conversations where id=$1', [convId]);
   await q('update conversations set updated_at=now(), summary=$2 where id=$1', [convId, conversationMemoryLine(conv?.title ?? '', body.content, reply.text)]);

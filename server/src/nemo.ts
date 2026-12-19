@@ -13,7 +13,15 @@ export interface NemoReply {
   cards: Card[];
   suggestions: string[];
   grounded: string[]; // which data sources were used — shown as "Based on …" chips
+  lang: 'en' | 'hi'; // 'hi' = Hinglish/Hindi reply, so the app picks the right voice
 }
+
+export type LanguagePref = 'auto' | 'en' | 'hinglish';
+export const languagePref = (p: { language?: unknown }): LanguagePref => (p.language === 'en' || p.language === 'hinglish' ? p.language : 'auto');
+
+/** Common Hindi/Hinglish words people use about money — enough to tell the language apart. */
+const HINGLISH = /[\u0900-\u097F]|\b(kitna|kitne|kitni|kya|kaise|kahan|kidhar|mera|meri|mere|maine|mujhe|hai|hain|tha|thi|kharch|kharcha|paisa|paise|bacha|bachat|bachaun|mahine|mahina|sakta|sakti|lena|lu|loon|khana|khane|zyada|kam|karna|karu|batao|bata|yaar|abhi|aur|nahi|nahin)\b/i;
+export const looksHinglish = (s: string) => (s.match(new RegExp(HINGLISH.source, 'gi'))?.length ?? 0) >= 2 || /[\u0900-\u097F]/.test(s);
 
 // ---------------------------------------------------------------- tools
 
@@ -77,10 +85,10 @@ const TOOLS: ToolDef[] = [
     type: 'function',
     function: {
       name: 'check_affordability',
-      description: 'Check whether a specific purchase or extra spend fits this month. Requires an amount.',
+      description: 'Check whether a specific purchase or extra spend fits this month. Requires an amount. Always pass the item when the user names one.',
       parameters: {
         type: 'object',
-        properties: { amount: { type: 'number' }, item: { type: 'string' } },
+        properties: { amount: { type: 'number' }, item: { type: 'string', description: 'Short name of the thing, e.g. "headphones", "Goa flight"' } },
         required: ['amount'],
       },
     },
@@ -260,8 +268,16 @@ function profileBrief(data: UserData) {
   ].join('\n');
 }
 
+function languageRule(pref: LanguagePref) {
+  const hinglish = `natural, casual Hinglish written in Roman script — the way friends text in India (e.g. "Is mahine tumne dining pe **₹6,857** kharch kiye, budget se thoda zyada."). Keep money words like budget, EMI, savings, goal in English. Never use Devanagari unless the user wrote in Devanagari.`;
+  if (pref === 'hinglish') return `- LANGUAGE: always reply in ${hinglish}`;
+  if (pref === 'en') return '- LANGUAGE: always reply in English, even if the user writes in Hindi.';
+  return `- LANGUAGE: mirror the user's latest message. If it is Hindi or Hinglish (Hindi words in Roman or Devanagari script), reply in ${hinglish} Otherwise reply in English.`;
+}
+
 function systemPrompt(data: UserData, memory: string[], today: Date) {
   const snap = computeSnapshot(data, undefined, today);
+  const pref = languagePref(data.profile);
   return `You are Nemo, a warm, sharp personal finance companion inside the Nemo app. You are a small mint-green character; you speak like a smart friend who is good with money — plain words, short sentences, no lectures, no hype.
 
 Today is ${today.toDateString()}. The default month for questions is ${snap.monthLabel}${snap.isCurrentMonth ? ' (current month)' : ' (latest month with data)'}. Available months with transactions: ${snap.months.join(', ') || 'none'}.
@@ -279,10 +295,13 @@ RULES:
 - Keep answers short: 1–4 sentences, optionally up to 4 bullet points (start lines with "- "). Use **bold** for the key number only.
 - End with one concrete next step when useful.
 - You are not a licensed financial adviser; don't recommend specific stocks or investment products.
-- At the very end add two hidden lines exactly in this format:
+- When you check affordability of a non-essential purchase (gadgets, clothes, outings, treats) and the verdict is tight or no — or the user sounds unsure — you may suggest sleeping on it for a day. The app shows a "Sleep on it" button under the card that reminds them tomorrow and shows what skipping it would do for their savings goal. Don't describe the button's mechanics in detail; one short line is enough.
+${languageRule(pref)}
+- At the very end add three hidden lines exactly in this format:
 [[mood:<happy|proud|concerned|thinking|neutral|excited>]]
 [[suggest:<short follow-up question 1>|<short follow-up question 2>]]
-Pick mood from the user's situation (concerned when overspending, proud when goals are going well, happy otherwise).`;
+[[lang:<en|hi>]]
+Pick mood from the user's situation (concerned when overspending, proud when goals are going well, happy otherwise). Write the follow-up questions in the same language as your reply. lang is hi when your reply is Hinglish or Hindi, else en.`;
 }
 
 // ---------------------------------------------------------------- run
@@ -324,15 +343,17 @@ export async function askNemo(
   }
 }
 
-function parseTail(raw: string): Pick<NemoReply, 'text' | 'mood' | 'suggestions'> {
+function parseTail(raw: string): Pick<NemoReply, 'text' | 'mood' | 'suggestions' | 'lang'> {
   let mood: Mood = 'happy';
   let suggestions: string[] = [];
   const moodM = raw.match(/\[\[mood:\s*(\w+)\s*\]\]/i);
   if (moodM && ['happy', 'proud', 'concerned', 'thinking', 'neutral', 'excited'].includes(moodM[1].toLowerCase())) mood = moodM[1].toLowerCase() as Mood;
   const sugM = raw.match(/\[\[suggest:\s*([^\]]+)\]\]/i);
   if (sugM) suggestions = sugM[1].split('|').map((s) => s.trim()).filter(Boolean).slice(0, 3);
-  const text = raw.replace(/\[\[(mood|suggest):[^\]]*\]\]/gi, '').trim();
-  return { text, mood, suggestions };
+  const text = raw.replace(/\[\[(mood|suggest|lang):[^\]]*\]\]/gi, '').trim();
+  const langM = raw.match(/\[\[lang:\s*(\w+)\s*\]\]/i);
+  const lang = langM ? (langM[1].toLowerCase() === 'hi' ? 'hi' : 'en') : looksHinglish(text) ? 'hi' : 'en';
+  return { text, mood, suggestions, lang };
 }
 
 // ---------------------------------------------------------------- fallback (no LLM)
@@ -342,6 +363,27 @@ function parseTail(raw: string): Pick<NemoReply, 'text' | 'mood' | 'suggestions'
  * when no LLM key is configured or the provider fails — Nemo never goes dark.
  */
 export function fallbackAnswer(data: UserData, question: string, today = new Date()): NemoReply {
+  return { ...fallbackCore(data, question, today), lang: 'en' };
+}
+
+/** "can I afford new headphones for 4999" → "new headphones" (best effort, for the card label). */
+function itemFrom(q: string) {
+  const patterns = [
+    // "afford new headphones for 4999"
+    /(?:afford|buy|purchase|get)\s+(?:an?\s+|the\s+|some\s+)?([a-z][a-z\s-]{1,30}?)(?=\s+(?:for|worth|at|of|costing|that|which)\b|\s*(?:₹|rs|\d|\?|$))/i,
+    // "afford a 15k phone", "buy a ₹2,000 jacket"
+    /(?:₹|rs\.?\s?)?\d[\d,]*(?:\.\d+)?\s*(?:k|thousand|lakh)?\s+(?!ke\b|ka\b|ki\b|rupees?\b|rs\b|per\b|a\b|more\b)([a-z][a-z\s-]{1,24}?)(?=\s*(?:\?|$|\s+(?:this|now|right|today)\b))/i,
+    // Hinglish: "4999 ke headphones le sakta hoon?"
+    /\d[\d,]*\s*(?:k|hazaar)?\s+(?:ke|ka|ki|wala|wale)\s+([a-z][a-z\s-]{1,24}?)\s+(?:le|lena|lu|loon|kharid|khareed)/i,
+  ];
+  for (const p of patterns) {
+    const item = q.match(p)?.[1]?.trim();
+    if (item && !/^(a|an|the|it|this|that|something|more|to|spend)$/i.test(item)) return item;
+  }
+  return undefined;
+}
+
+function fallbackCore(data: UserData, question: string, today: Date): Omit<NemoReply, 'lang'> {
   const s = computeSnapshot(data, undefined, today);
   const c = s.currency;
   const ql = question.toLowerCase();
@@ -356,10 +398,12 @@ export function fallbackAnswer(data: UserData, question: string, today = new Dat
       grounded: [],
     };
   }
-  const amountM = ql.match(/(?:₹|rs\.?|\$|£|€)?\s?(\d[\d,]*(?:\.\d+)?)\s?(k)?/);
-  const amount = amountM ? Number(amountM[1].replace(/,/g, '')) * (amountM[2] ? 1000 : 1) : null;
+  // "4999 ke headphones" must not read as 4999k — the multiplier has to be a whole word.
+  const amountM = ql.match(/(?:₹|rs\.?|\$|£|€)?\s?(\d[\d,]*(?:\.\d+)?)\s?(k|thousand|hazaar|hazar|lakh|lac)?\b/);
+  const mult: Record<string, number> = { k: 1e3, thousand: 1e3, hazaar: 1e3, hazar: 1e3, lakh: 1e5, lac: 1e5 };
+  const amount = amountM ? Number(amountM[1].replace(/,/g, '')) * (amountM[2] ? mult[amountM[2]] : 1) : null;
 
-  if (/afford|buy|spend more|purchase/.test(ql)) {
+  if (/afford|buy|spend\b.{0,20}\bmore|purchase|le sakt|lena|khareed/.test(ql)) {
     if (!amount) {
       const o = use('get_overview');
       return {
@@ -370,7 +414,7 @@ export function fallbackAnswer(data: UserData, question: string, today = new Dat
         grounded: [o.source],
       };
     }
-    const a = use('check_affordability', { amount });
+    const a = use('check_affordability', { amount, item: itemFrom(question) });
     const r = a.result;
     const text =
       r.verdict === 'no'
@@ -388,7 +432,7 @@ export function fallbackAnswer(data: UserData, question: string, today = new Dat
       : "I don't see any subscriptions in your recorded transactions yet.";
     return { text, mood: 'neutral', cards: sub.card ? [sub.card] : [], suggestions: ['How can I reduce my monthly expenses?'], grounded: [sub.source] };
   }
-  if (/where|most|biggest expense|spending most|breakdown|categor/.test(ql) && !/commit/.test(ql)) {
+  if (/where|most|biggest expense|spending most|breakdown|categor|kahan|kidhar|sabse zyada/.test(ql) && !/commit/.test(ql)) {
     const cat = use('get_spending_by_category');
     const top = s.spent.byCategory.filter((x) => x.actual > 0).slice(0, 3);
     const text = top.length
@@ -396,7 +440,7 @@ export function fallbackAnswer(data: UserData, question: string, today = new Dat
       : 'No spending recorded for this month yet.';
     return { text, mood: 'neutral', cards: cat.card ? [cat.card] : [], suggestions: ['How can I reduce my monthly expenses?', 'How much am I spending on subscriptions?'], grounded: [cat.source] };
   }
-  if (/save|saving|paycheck|salary.*(allocat|split)/.test(ql)) {
+  if (/save|saving|paycheck|salary.*(allocat|split)|bachat|bachaun|bachana/.test(ql)) {
     const sp = use('get_savings_plan');
     const p = sp.result;
     if (!p.available) return { text: "I need your income first — add it in **Money → Income** and I'll work out a saving plan.", mood: 'thinking', cards: [], suggestions: [], grounded: [] };
@@ -408,7 +452,7 @@ export function fallbackAnswer(data: UserData, question: string, today = new Dat
       grounded: [sp.source],
     };
   }
-  if (/reduce|cut|lower|trim/.test(ql)) {
+  if (/reduce|cut|lower|trim|kam kar|kam kaise/.test(ql)) {
     const cat = use('get_spending_by_category');
     const disc = s.spent.byCategory.filter((x) => DISCRETIONARY.has(x.category) && x.actual > 0);
     const lines = disc.slice(0, 3).map((d) => `- ${d.label}: ${fmt(d.actual, c)} → trimming 25% saves ~${fmt(d.actual * 0.25, c)}`);
@@ -422,7 +466,7 @@ export function fallbackAnswer(data: UserData, question: string, today = new Dat
       grounded: [cat.source],
     };
   }
-  if (/commit|debt|loan|emi|fixed/.test(ql)) {
+  if (/commit|debt|loan|emi|fixed|karz|kist/.test(ql)) {
     const cm = use('get_commitments');
     const it = cm.result.items;
     return {
