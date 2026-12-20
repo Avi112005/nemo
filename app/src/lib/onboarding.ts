@@ -129,8 +129,14 @@ export const useOnboarding = create<OBState>((set) => ({
     }),
 }));
 
+/** Monthly total, as the server counts it: on-and-off money only counts when there's nothing regular. */
+export function monthlyTotal(list: { amount: number; frequency: string }[]) {
+  const regular = list.filter((i) => i.frequency !== 'irregular');
+  return (regular.length ? regular : list).reduce((s, i) => s + toMonthly(i.amount, i.frequency), 0);
+}
+
 export const monthlyIncome = (d: Draft) =>
-  (d.income.amount ? toMonthly(d.income.amount, d.income.frequency) : 0) + d.extras.reduce((s, e) => s + (e.frequency === 'irregular' ? e.amount : toMonthly(e.amount, e.frequency)), 0);
+  monthlyTotal([...(d.income.amount ? [{ amount: d.income.amount, frequency: d.income.frequency }] : []), ...d.extras.filter((e) => e.amount > 0)]);
 
 /** Persist one section. Incomes live in their own table; everything else in the profile. */
 export async function saveSection(key: SectionKey, d: Draft, status: 'done' | 'partial' | 'skipped' = 'done') {

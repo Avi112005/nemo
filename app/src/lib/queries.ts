@@ -21,7 +21,8 @@ export type Snapshot = {
   daysInMonth: number;
   daysLeft: number;
   currency: string;
-  income: { stated: number; actual: number; basis: 'actual' | 'estimate' | 'none'; streams: Income[] };
+  /** forMonth = actual + pending (regular pay not recorded yet). basis is 'estimate' while anything is pending. */
+  income: { stated: number; actual: number; pending: number; forMonth: number; basis: 'actual' | 'estimate' | 'none'; streams: Income[] };
   spent: { actual: number; projected: number | null; previousMonth: number | null; byCategory: CategoryRow[]; cumulative: number[] };
   leftThisMonth: number | null;
   budget: { total: number | null; source: 'custom' | 'categories' | 'plan' | null; left: number | null; dailyAllowance: number | null };

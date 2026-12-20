@@ -41,25 +41,33 @@ export const CATEGORY_LABEL: Record<string, string> = {
 /** Discretionary = categories a person can realistically trim this month. */
 export const DISCRETIONARY = new Set(['dining', 'shopping', 'entertainment', 'subscriptions']);
 
+/**
+ * `words` must stand alone, so "emi" doesn't match Chemist, "ola" Coca Cola or "rent"
+ * Current account. `brands` are distinctive enough to match inside run-together bank
+ * text like NETFLIXCOM. Digits, slashes and dots count as word edges.
+ */
+const rule = (words: string, brands = '') => new RegExp(`(?<![a-z])(?:${words})(?![a-z])${brands ? `|${brands}` : ''}`, 'i');
+
+// First match wins, so specific merchants sit above general words like "store".
 const RULES: [RegExp, string][] = [
-  [/rent|landlord|lease|housing|maintenance charges|society/i, 'housing'],
-  [/netflix|spotify|prime video|amazon prime|hotstar|youtube premium|apple\.com|icloud|google one|chatgpt|openai|notion|adobe|disney|jiocinema|zee5|sonyliv|audible|subscription/i, 'subscriptions'],
-  [/swiggy|zomato|restaurant|cafe|coffee|starbucks|domino|pizza|mcdonald|kfc|burger|dine|eatery|chai|bakery|blinkit cafe/i, 'dining'],
-  [/bigbasket|blinkit|zepto|grocer|dmart|reliance fresh|supermarket|kirana|instamart|more retail|nature'?s basket|walmart|tesco|whole foods/i, 'groceries'],
-  [/uber|ola|rapido|metro|irctc|railway|petrol|fuel|hpcl|bpcl|indian oil|shell|parking|fastag|toll|bus|cab|lyft/i, 'transport'],
-  [/electric|bescom|tata power|adani|water|gas bill|broadband|airtel|jio|vodafone|vi postpaid|bsnl|act fibernet|internet|mobile recharge|dth|tata play|utility|bill ?pay/i, 'bills'],
-  [/amazon|flipkart|myntra|ajio|nykaa|meesho|decathlon|ikea|croma|reliance digital|mall|store|shopping/i, 'shopping'],
-  [/bookmyshow|pvr|inox|cinema|movie|concert|steam|playstation|xbox|gaming|event/i, 'entertainment'],
-  [/pharmacy|apollo|medplus|1mg|pharmeasy|hospital|clinic|doctor|diagnostic|health|dental|insurance premium|gym|cult\.?fit/i, 'health'],
-  [/school|college|tuition|course|udemy|coursera|byju|unacademy|exam fee|books?/i, 'education'],
-  [/emi|loan|credit card payment|cc payment|repayment|bajaj finserv|home loan|personal loan/i, 'debt'],
+  [rule('rent|landlord|lease|housing|maintenance charges|society'), 'housing'],
+  [rule('subscriptions?|adobe|notion|disney|audible', 'netflix|spotify|prime video|amazon ?prime|hotstar|youtube ?premium|apple\\.com|icloud|google one|chatgpt|openai|jiocinema|zee5|sonyliv'), 'subscriptions'],
+  [rule('kirana|dmart|more retail|groceries|grocery|grocers?|supermarket|tesco', 'instamart|bigbasket|blinkit(?! cafe)|zepto|reliance fresh|nature\'?s basket|walmart|whole foods'), 'groceries'],
+  [rule('restaurants?|cafe|coffee|pizza|kfc|burgers?|dine|dining|eatery|chai|bakery', 'swiggy|zomato|starbucks|domino|mcdonald|uber ?eats|blinkit cafe'), 'dining'],
+  [rule('ola|lyft|metro|railways?|petrol|fuel|hpcl|bpcl|iocl|shell|parking|toll|bus|cabs?|taxi|tyres?', '(?<![a-z])uber|olacabs|rapido|irctc|redbus|indian ?oil|fastag'), 'transport'],
+  [rule('electric(?:ity)?|adani|water (?:bill|board|supply|tax|charges)|gas bill|jio|dth|internet|utilit(?:y|ies)|bill ?pay(?:ment)?|bsnl|vi postpaid|mobile recharge', 'bescom|tata ?power|broadband|airtel|vodafone|act fibernet|tata ?play'), 'bills'],
+  [rule('pharmacy|chemists?|clinic|doctor|dental|dentist|gym|apollo|opticals?|medicals?|insurance premium', 'medplus|1mg|pharmeasy|hospital|diagnostic|health|cult\\.?fit'), 'health'],
+  [rule('emis?|loans?|credit card payment|cc payment|repayment', 'bajaj finserv'), 'debt'],
+  [rule('school|college|tuition|courses?|exam fees?|books?', 'udemy|coursera|byju|unacademy'), 'education'],
+  [rule('pvr|inox|cinemas?|movies?|concerts?|steam|xbox|gaming|events?', 'bookmyshow|playstation'), 'entertainment'],
+  [rule('ajio|croma|mall|stores?|shopping', 'amazon|flipkart|myntra|nykaa|meesho|decathlon|ikea|reliance digital'), 'shopping'],
 ];
 
 const INCOME_RULES: [RegExp, string][] = [
-  [/salary|payroll|sal cr|wages|stipend/i, 'salary'],
-  [/upwork|fiverr|freelance|invoice|consulting/i, 'freelance'],
-  [/dividend|interest|mutual fund|redemption|zerodha|groww/i, 'investment'],
-  [/refund|reversal|cashback/i, 'refund'],
+  [rule('sal cr|wages|stipend', 'salary|payroll'), 'salary'],
+  [rule('invoice|consulting', 'upwork|fiverr|freelance'), 'freelance'],
+  [rule('dividend|interest|mutual fund|redemption', 'zerodha|groww'), 'investment'],
+  [rule('refund|reversal', 'cashback'), 'refund'],
 ];
 
 export function guessCategory(description: string, type: 'income' | 'expense'): string {

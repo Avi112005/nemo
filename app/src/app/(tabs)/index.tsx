@@ -117,7 +117,7 @@ function DockedPill({ s, scrollY, top }: { s: Snapshot; scrollY: SharedValue<num
     const t = interpolate(scrollY.value, [300, 380], [0, 1], Extrapolation.CLAMP);
     return { opacity: t, transform: [{ translateY: (1 - t) * -24 }, { scale: 0.94 + t * 0.06 }] };
   });
-  const base = s.budget.total ?? (s.income.stated || s.income.actual);
+  const base = s.budget.total ?? s.income.forMonth;
   const avail = s.budget.left ?? s.leftThisMonth ?? 0;
   return (
     <Animated.View pointerEvents="box-none" style={[{ position: 'absolute', top: top + 6, left: 0, right: 0, alignItems: 'center' }, a]}>
@@ -136,7 +136,7 @@ function Hero({ s, width }: { s: Snapshot; width: number }) {
   const left = s.leftThisMonth;
   const isEst = s.income.basis === 'estimate';
   const over = left != null && left < 0;
-  const income = s.income.basis === 'actual' ? s.income.actual : s.income.stated;
+  const income = s.income.forMonth;
   // Jar level: share of the budget (or income) still available this month.
   const base = s.budget.total ?? income;
   const avail = s.budget.left ?? left ?? 0;

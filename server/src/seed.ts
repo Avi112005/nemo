@@ -38,7 +38,7 @@ const VARIABLE: [string, number, number, number][] = [
   ['Apollo Pharmacy', 250, 900, 1],
 ];
 
-export async function seedDemo(userId: string, today = new Date()) {
+export async function seedDemo(userId: string, today: Date) {
   const rand = rng(42);
   const profile = {
     name: 'Aarav',
@@ -67,16 +67,16 @@ export async function seedDemo(userId: string, today = new Date()) {
     ($1,'Goa trip with friends','🏖️',40000,31500,5000,$3),
     ($1,'New MacBook','💻',150000,42000,8000,null)`, [
     userId,
-    new Date(today.getFullYear() + 1, 5, 30).toISOString().slice(0, 10),
-    new Date(today.getFullYear() + 1, 1, 14).toISOString().slice(0, 10),
+    `${today.getUTCFullYear() + 1}-06-30`,
+    `${today.getUTCFullYear() + 1}-02-14`,
   ]);
 
   const rows: [string, string, number, string, string][] = [];
   for (let back = 2; back >= 0; back--) {
-    const first = new Date(today.getFullYear(), today.getMonth() - back, 1);
+    const first = new Date(today.getUTCFullYear(), today.getUTCMonth() - back, 1);
     const y = first.getFullYear();
     const m = first.getMonth();
-    const lastDay = back === 0 ? today.getDate() : new Date(y, m + 1, 0).getDate();
+    const lastDay = back === 0 ? today.getUTCDate() : new Date(y, m + 1, 0).getDate();
     const date = (d: number) => `${y}-${String(m + 1).padStart(2, '0')}-${String(Math.min(d, lastDay)).padStart(2, '0')}`;
     for (const [day, desc, amt, type] of RECURRING) {
       if (day > lastDay) continue;

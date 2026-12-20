@@ -109,6 +109,8 @@ export async function api<T = any>(path: string, opts: { method?: string; body?:
     res = await fetch(`${API_URL}${path}`, {
       method: opts.method ?? (opts.body || opts.form ? 'POST' : 'GET'),
       headers: {
+        // The server works out "today", the month and the greeting from the phone's clock.
+        'X-UTC-Offset': String(-new Date().getTimezoneOffset()),
         ...(opts.body ? { 'Content-Type': 'application/json' } : {}),
         ...(token ? { Authorization: `Bearer ${token}` } : {}),
       },

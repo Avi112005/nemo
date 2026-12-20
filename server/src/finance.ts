@@ -71,6 +71,16 @@ export function toMonthly(amount: number, freq: string) {
   }
 }
 
+/**
+ * The user's wall clock, carried in a Date's UTC fields. The server runs in UTC, so
+ * reading its own clock shifts "today", the month and the greeting by hours. Offset is
+ * minutes east of UTC, sent by the app; India is the default for clients that don't.
+ */
+export const DEFAULT_UTC_OFFSET = 330;
+export const localNow = (utcOffset = DEFAULT_UTC_OFFSET, at = new Date()) => new Date(at.getTime() + utcOffset * 60_000);
+
+export const isMonth = (m: unknown): m is string => typeof m === 'string' && /^\d{4}-(0[1-9]|1[0-2])$/.test(m);
+
 const iso = (d: Date) => d.toISOString().slice(0, 10);
 export const monthKey = (d: Date | string) => (typeof d === 'string' ? d.slice(0, 7) : iso(d).slice(0, 7));
 const round = (n: number) => Math.round(n * 100) / 100;
@@ -94,11 +104,52 @@ export async function loadUserData(userId: string): Promise<UserData> {
   return { profile: p?.data ?? {}, incomes: incomes as any, budgets: budgets as any, goals: goals as any, txs: txs as any };
 }
 
-/** Latest month that has transactions, or the current month. */
-export function defaultMonth(data: UserData, today = new Date()) {
+/** Latest month that has transactions (never a future one), or the current month. */
+export function defaultMonth(data: UserData, today: Date) {
   const cur = monthKey(today);
-  if (data.txs.some((t) => monthKey(t.date) === cur)) return cur;
-  return data.txs[0] ? monthKey(data.txs[0].date) : cur;
+  const latest = data.txs.find((t) => monthKey(t.date) <= cur); // newest first
+  return latest ? monthKey(latest.date) : cur;
+}
+
+type Stream = UserData['incomes'][number];
+
+/**
+ * Streams that count as monthly income. On-and-off money isn't promised every month, so
+ * it only counts when it's all the user has told us about.
+ */
+function regularStreams(incomes: Stream[]) {
+  const regular = incomes.filter((i) => i.frequency !== 'irregular');
+  return regular.length ? regular : incomes;
+}
+
+/**
+ * Income we still expect in a month, on top of what is recorded. Without this, the first
+ * small credit (a refund, a side gig) would replace the whole salary in "left this month".
+ */
+function pendingIncome(streams: Stream[], stated: number, credits: Tx[], isCurrentMonth: boolean) {
+  const earned = credits.filter((t) => t.category !== 'refund');
+  const sum = (xs: Tx[]) => xs.reduce((s, t) => s + t.amount, 0);
+  if (!earned.length) return stated;
+  // Side income paid yearly or quarterly lands in one go; don't expect a slice of it monthly.
+  const monthly = streams.filter((i) => i.is_primary || !['annually', 'quarterly'].includes(i.frequency));
+  const expected = monthly.reduce((s, i) => s + toMonthly(i.amount, i.frequency), 0);
+  // Pay varies, so a payment of at least half the usual size counts as having arrived.
+  const arrived = (got: number, want: number) => got >= want * 0.5;
+  if (!isCurrentMonth) return arrived(sum(earned), expected) ? 0 : expected - sum(earned);
+
+  let pending = 0;
+  for (const source of new Set(monthly.map((i) => i.source))) {
+    const group = monthly.filter((i) => i.source === source);
+    const want = group.reduce((s, i) => s + toMonthly(i.amount, i.frequency), 0);
+    const got = sum(earned.filter((t) => t.category === source));
+    const onePayday = group.length === 1 && !['weekly', 'biweekly'].includes(group[0].frequency);
+    const irregular = group.every((i) => i.frequency === 'irregular');
+    if (got > 0 && (irregular || (onePayday && arrived(got, want)))) continue;
+    pending += Math.max(0, want - got);
+  }
+  // A credit we couldn't classify may well be the pay we're waiting for: never count both.
+  const unclassified = monthly.some((i) => i.source === 'other_income') ? 0 : sum(earned.filter((t) => t.category === 'other_income'));
+  return Math.max(0, pending - unclassified);
 }
 
 function merchantKey(desc: string) {
@@ -123,19 +174,20 @@ export function detectSubscriptions(txs: Tx[]) {
   return [...map.values()].sort((a, b) => b.amount - a.amount);
 }
 
-function snapshotCore(data: UserData, month?: string, today = new Date()) {
-  const m = month ?? defaultMonth(data, today);
+function snapshotCore(data: UserData, month: string | undefined, today: Date) {
+  const m = isMonth(month) ? month : defaultMonth(data, today);
   const [y, mo] = m.split('-').map(Number);
   const daysInMonth = new Date(y, mo, 0).getDate();
   const isCurrentMonth = m === monthKey(today);
-  const dayOfMonth = isCurrentMonth ? today.getDate() : daysInMonth;
+  const dayOfMonth = isCurrentMonth ? today.getUTCDate() : daysInMonth;
   const daysLeft = isCurrentMonth ? daysInMonth - dayOfMonth + 1 : 0;
   const profile = data.profile;
 
   const monthTx = data.txs.filter((t) => monthKey(t.date) === m);
   const incomeActual = round(monthTx.filter((t) => t.type === 'income').reduce((s, t) => s + t.amount, 0));
   const spentActual = round(monthTx.filter((t) => t.type === 'expense').reduce((s, t) => s + t.amount, 0));
-  const incomeStated = round(data.incomes.reduce((s, i) => s + toMonthly(i.amount, i.frequency), 0));
+  const streams = regularStreams(data.incomes);
+  const incomeStated = round(streams.reduce((s, i) => s + toMonthly(i.amount, i.frequency), 0));
 
   const planned = profile.plannedExpenses ?? {};
   const debtRepayment = Number(profile.debt?.monthlyRepayment) || 0;
@@ -180,9 +232,11 @@ function snapshotCore(data: UserData, month?: string, today = new Date()) {
   }
   const budgetLeft = budgetTotal != null ? round(budgetTotal - spentActual) : null;
 
-  // Income for "left this month": what actually arrived if recorded, else what the user told us.
-  const incomeBasis = incomeActual > 0 ? 'actual' : incomeStated > 0 ? 'estimate' : 'none';
-  const incomeForMonth = incomeActual > 0 ? incomeActual : incomeStated;
+  // Income for "left this month": what actually arrived, plus regular pay that's still to come.
+  const credits = monthTx.filter((t) => t.type === 'income');
+  const incomePending = round(pendingIncome(streams, incomeStated, credits, isCurrentMonth));
+  const incomeForMonth = round(incomeActual + incomePending);
+  const incomeBasis = incomePending > 0 ? 'estimate' : credits.some((t) => t.category !== 'refund') ? 'actual' : 'none';
   const leftThisMonth = incomeBasis === 'none' ? null : round(incomeForMonth - spentActual);
   // Projection: fixed monthly costs (rent, EMIs, bills, subscriptions) happen once, so only
   // day-to-day spending is extrapolated. Avoids "on pace for 2x" because rent landed on the 1st.
@@ -230,7 +284,7 @@ function snapshotCore(data: UserData, month?: string, today = new Date()) {
     daysInMonth,
     daysLeft,
     currency: profile.currency ?? 'INR',
-    income: { stated: incomeStated, actual: incomeActual, basis: incomeBasis, streams: data.incomes },
+    income: { stated: incomeStated, actual: incomeActual, pending: incomePending, forMonth: incomeForMonth, basis: incomeBasis, streams: data.incomes },
     spent: { actual: spentActual, projected: projectedSpend, previousMonth: prevSpent || null, byCategory, cumulative },
     leftThisMonth,
     budget: { total: budgetTotal, source: budgetSource, left: budgetLeft, dailyAllowance },
@@ -249,7 +303,8 @@ function snapshotCore(data: UserData, month?: string, today = new Date()) {
 type SnapshotCore = ReturnType<typeof snapshotCore>;
 export type Snapshot = SnapshotCore & { insights: Insight[] };
 
-export function computeSnapshot(data: UserData, month?: string, today = new Date()): Snapshot {
+/** `today` is the user's wall clock (see localNow) and is required: the server's own clock is wrong for them. */
+export function computeSnapshot(data: UserData, month: string | undefined, today: Date): Snapshot {
   const core = snapshotCore(data, month, today);
   return { ...core, insights: buildInsights(core) };
 }
@@ -277,8 +332,8 @@ function buildInsights(s: SnapshotCore): Insight[] {
     out.push({
       id: 'over-income',
       tone: 'warn',
-      title: `You've spent ${fmt(-s.leftThisMonth, c)} more than you earned`,
-      body: `Spending this month is ${fmt(s.spent.actual, c)} against ${fmt(s.income.basis === 'actual' ? s.income.actual : s.income.stated, c)} of income.`,
+      title: `You've spent ${fmt(-s.leftThisMonth, c)} more than ${s.income.basis === 'estimate' ? 'you expect to earn' : 'you earned'}`,
+      body: `Spending this month is ${fmt(s.spent.actual, c)} against ${fmt(s.income.forMonth, c)} of income.`,
       ask: 'Am I spending more than I earn?',
     });
   }
@@ -346,7 +401,7 @@ function buildInsights(s: SnapshotCore): Insight[] {
       title: `${fmt(s.leftThisMonth, c)} left after recorded expenses`,
       body:
         s.income.basis === 'estimate'
-          ? 'Based on the income in your profile (no salary recorded this month yet).'
+          ? `Includes ${fmt(s.income.pending, c)} of regular income from your profile that isn't recorded yet.`
           : `Based on the income and expenses recorded in ${s.monthLabel.split(' ')[0]}.`,
       ask: 'How much should I save from my paycheck?',
     });

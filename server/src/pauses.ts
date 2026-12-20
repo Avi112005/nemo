@@ -15,7 +15,7 @@ export interface PauseImpact {
   pace: { monthly: number; basis: 'goal' | 'plan' } | null;
 }
 
-export function pauseImpact(data: UserData, amount: number, goalId?: string | null): PauseImpact {
+export function pauseImpact(data: UserData, amount: number, goalId: string | null | undefined, today: Date): PauseImpact {
   const open = data.goals.filter((g) => !g.completed_at && g.saved < g.target);
   const goal =
     (goalId ? open.find((g) => g.id === goalId) : undefined) ??
@@ -25,7 +25,7 @@ export function pauseImpact(data: UserData, amount: number, goalId?: string | nu
   let pace: PauseImpact['pace'] = null;
   if (goal.monthly_contribution && goal.monthly_contribution > 0) pace = { monthly: goal.monthly_contribution, basis: 'goal' };
   else {
-    const plan = savingsPlan(computeSnapshot(data));
+    const plan = savingsPlan(computeSnapshot(data, undefined, today));
     if (plan.available && plan.recommendedSaving > 0) pace = { monthly: plan.recommendedSaving, basis: 'plan' };
   }
   const remaining = goal.target - goal.saved;

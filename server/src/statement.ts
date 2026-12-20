@@ -11,6 +11,7 @@ export interface ParsedTx {
   category: string;
   confidence: 'high' | 'low';
   include: boolean;
+  duplicate?: boolean; // already recorded, so left out unless the user says otherwise
 }
 
 export interface ParsedStatement {
@@ -268,6 +269,23 @@ function check(p: Omit<ParsedStatement, 'balanceCheck' | 'method'>) {
   const expected = Math.round((p.closingBalance - p.openingBalance) * 100) / 100;
   const got = Math.round(net * 100) / 100;
   return { ok: Math.abs(expected - got) < 1, expected, got };
+}
+
+/**
+ * Flags rows the user already has, matching on date, direction and amount. Descriptions
+ * are ignored: the same payment reads differently when typed by hand or parsed by the AI.
+ * Each recorded row cancels one statement row, so two real ₹300 orders in a day both survive.
+ */
+export function markDuplicates(txs: ParsedTx[], existing: { date: string; amount: number; type: string }[]): ParsedTx[] {
+  const key = (t: { date: string; amount: number; type: string }) => `${t.date}|${t.type}|${Math.round(t.amount * 100)}`;
+  const have = new Map<string, number>();
+  for (const t of existing) have.set(key(t), (have.get(key(t)) ?? 0) + 1);
+  return txs.map((t) => {
+    const n = have.get(key(t)) ?? 0;
+    if (!n) return t;
+    have.set(key(t), n - 1);
+    return { ...t, duplicate: true, include: false };
+  });
 }
 
 export function summarise(txs: Pick<ParsedTx, 'amount' | 'type' | 'category' | 'description' | 'include'>[]) {

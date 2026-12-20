@@ -178,7 +178,7 @@ function PaycheckSplit({ s }: { s: Snapshot }) {
   const pe = s.plan.plannedExpenses;
   // Prefer the monthly plan; fall back to what was actually spent where there's no plan.
   const get = (k: string) => (pe[k] != null ? pe[k] : s.spent.byCategory.find((r) => r.category === k)?.actual || 0);
-  const needs = ['housing', 'groceries', 'transport', 'bills', 'health', 'education'].reduce((a, k) => a + get(k), 0) + s.commitments.debtRepayment;
+  const needs = ['housing', 'groceries', 'transport', 'bills', 'health', 'education'].reduce((a, k) => a + get(k), 0) + (s.commitments.debtRepayment || s.spent.byCategory.find((r) => r.category === 'debt')?.actual || 0);
   const wants = ['dining', 'shopping', 'entertainment', 'subscriptions', 'other'].reduce((a, k) => a + get(k), 0);
   const save = Math.max(0, income - needs - wants);
   const rows = [

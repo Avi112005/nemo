@@ -7,10 +7,10 @@ import { SignJWT, jwtVerify } from 'jose';
 import bcrypt from 'bcryptjs';
 import { z } from 'zod';
 import { initDb, q, one } from './db.js';
-import { computeSnapshot, loadUserData, fmt } from './finance.js';
+import { computeSnapshot, loadUserData, localNow, fmt } from './finance.js';
 import { askNemo, conversationMemoryLine, languagePref } from './nemo.js';
 import { pauseImpact } from './pauses.js';
-import { readPdf, parseStatement, summarise, StatementError } from './statement.js';
+import { markDuplicates, readPdf, parseStatement, summarise, StatementError } from './statement.js';
 import { parseSection } from './onboarding.js';
 import { transcribe, llmEnabled, chat } from './llm.js';
 import { seedDemo } from './seed.js';
@@ -27,6 +27,13 @@ app.onError((err, c) => {
   console.error('[error]', err);
   return c.json({ error: 'Something went wrong on our side. Please try again.' }, 500);
 });
+
+/** The caller's wall clock, from the UTC offset the app sends with every request. */
+const userNow = (c: Context<Env>) => {
+  const h = c.req.header('x-utc-offset');
+  const offset = Number(h);
+  return h && Number.isFinite(offset) && Math.abs(offset) <= 14 * 60 ? localNow(offset) : localNow();
+};
 
 app.get('/health', (c) => c.json({ ok: true, ai: llmEnabled() }));
 
@@ -66,7 +73,7 @@ app.post('/auth/demo', async (c) => {
   const email = `demo-${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}@demo.nemo.app`;
   const hash = await bcrypt.hash(crypto.randomUUID(), 8);
   const [u] = await q<{ id: string }>('insert into users(email,password_hash,name) values($1,$2,$3) returning id', [email, hash, 'Aarav']);
-  await seedDemo(u.id);
+  await seedDemo(u.id, userNow(c));
   return c.json({ token: await issue(u.id), user: { id: u.id, email, name: 'Aarav' }, demo: true });
 });
 
@@ -346,9 +353,9 @@ app.delete('/goals/:id', async (c) => {
 
 const pauseCols = `id,item,amount,goal_id,message_id,remind_at,status,decided_at,created_at,outcome`;
 /** Waiting pauses get live maths; decided ones show what actually happened. */
-const withImpact = (r: any, data: Awaited<ReturnType<typeof loadUserData>>) => {
+const withImpact = (r: any, data: Awaited<ReturnType<typeof loadUserData>>, today: Date) => {
   const { outcome, ...rest } = r;
-  return { ...rest, impact: r.status !== 'waiting' && outcome ? outcome : pauseImpact(data, r.amount, r.goal_id) };
+  return { ...rest, impact: r.status !== 'waiting' && outcome ? outcome : pauseImpact(data, r.amount, r.goal_id, today) };
 };
 
 /** Paused purchases, each with live "what skipping it does for your goal" maths. */
@@ -358,14 +365,14 @@ app.get('/pauses', async (c) => {
     q<any>(`select ${pauseCols} from pauses where user_id=$1 and (status='waiting' or decided_at > now() - interval '30 days') order by (status='waiting') desc, remind_at`, [id]),
     loadUserData(id),
   ]);
-  return c.json(rows.map((r) => withImpact(r, data)));
+  return c.json(rows.map((r) => withImpact(r, data, userNow(c))));
 });
 
 app.get('/pauses/:id', async (c) => {
   const id = c.get('userId');
   const row = await one<any>(`select ${pauseCols} from pauses where id=$1 and user_id=$2`, [c.req.param('id'), id]);
   if (!row) return c.json({ error: 'This reminder no longer exists.' }, 404);
-  return c.json(withImpact(row, await loadUserData(id)));
+  return c.json(withImpact(row, await loadUserData(id), userNow(c)));
 });
 
 app.post('/pauses', async (c) => {
@@ -382,10 +389,10 @@ app.post('/pauses', async (c) => {
   if (at.getTime() < Date.now() + 10_000 || at.getTime() > Date.now() + 31 * 864e5) return c.json({ error: 'Pick a reminder time within the next month.' }, 400);
   if (b.messageId) {
     const dupe = await one<any>(`select ${pauseCols} from pauses where user_id=$1 and message_id=$2 and status='waiting'`, [id, b.messageId]);
-    if (dupe) return c.json(withImpact(dupe, await loadUserData(id)));
+    if (dupe) return c.json(withImpact(dupe, await loadUserData(id), userNow(c)));
   }
   const data = await loadUserData(id);
-  const impact = pauseImpact(data, b.amount);
+  const impact = pauseImpact(data, b.amount, null, userNow(c));
   const [row] = await q<any>(`insert into pauses(user_id,item,amount,goal_id,message_id,remind_at) values($1,$2,$3,$4,$5,$6) returning ${pauseCols}`, [
     id,
     b.item,
@@ -394,7 +401,7 @@ app.post('/pauses', async (c) => {
     b.messageId ?? null,
     at.toISOString(),
   ]);
-  return c.json(withImpact(row, data));
+  return c.json(withImpact(row, data, userNow(c)));
 });
 
 /** Decide: skip it (the money goes to the goal) or buy it after all. */
@@ -405,7 +412,7 @@ app.post('/pauses/:id/decide', async (c) => {
   if (!row) return c.json({ error: 'This reminder no longer exists.' }, 404);
   if (row.status !== 'waiting') return c.json({ error: `You already decided — you ${row.status === 'skipped' ? 'skipped' : 'bought'} it.` }, 409);
   const data = await loadUserData(id);
-  const impact = pauseImpact(data, row.amount, row.goal_id);
+  const impact = pauseImpact(data, row.amount, row.goal_id, userNow(c));
   let goal: any = null;
   let justCompleted = false;
   if (decision === 'skip' && impact.goal) {
@@ -424,7 +431,7 @@ app.post('/pauses/:id/decide', async (c) => {
     impact.goal?.id ?? null,
     JSON.stringify(outcome),
   ]);
-  return c.json({ pause: withImpact(updated, data), goal, justCompleted });
+  return c.json({ pause: withImpact(updated, data, userNow(c)), goal, justCompleted });
 });
 
 app.delete('/pauses/:id', async (c) => {
@@ -436,7 +443,7 @@ app.delete('/pauses/:id', async (c) => {
 
 app.get('/snapshot', async (c) => {
   const data = await loadUserData(c.get('userId'));
-  return c.json(computeSnapshot(data, c.req.query('month') || undefined));
+  return c.json(computeSnapshot(data, c.req.query('month') || undefined, userNow(c)));
 });
 
 /** Income and spending per month, for the monthly summary chart. */
@@ -455,10 +462,11 @@ app.get('/history', async (c) => {
 /** Contextual line + mood for Nemo on the home screen. Deterministic and instant. */
 app.get('/nemo/home', async (c) => {
   const data = await loadUserData(c.get('userId'));
-  const s = computeSnapshot(data);
+  const now = userNow(c);
+  const s = computeSnapshot(data, undefined, now);
   const name = data.profile.name ?? 'there';
   const cur = s.currency;
-  const hour = new Date().getHours();
+  const hour = now.getUTCHours();
   const hello = hour < 12 ? 'Good morning' : hour < 17 ? 'Good afternoon' : 'Good evening';
   let mood = 'happy';
   let line = 'Ask me anything about your money.';
@@ -492,6 +500,12 @@ async function processStatement(c: Context<Env>, buf: Uint8Array, name: string) 
   try {
     const pdf = await readPdf(buf);
     const parsed = await parseStatement(pdf.pages);
+    // Same statement again, or one that overlaps another: leave out rows we already have.
+    const existing = await q<{ date: string; amount: number; type: string }>(
+      `select to_char(date,'YYYY-MM-DD') as date, amount, type from transactions where user_id=$1 and date between $2 and $3`,
+      [id, parsed.periodStart, parsed.periodEnd],
+    );
+    parsed.transactions = markDuplicates(parsed.transactions, existing);
     const summary = summarise(parsed.transactions);
     const [row] = await q<{ id: string }>(
       `insert into statements(user_id,filename,pages,status,bank,period_start,period_end,summary) values($1,$2,$3,'review',$4,$5,$6,$7) returning id`,
@@ -514,19 +528,17 @@ app.post('/statements', async (c) => {
   return processStatement(c, new Uint8Array(await file.arrayBuffer()), file.name || 'statement.pdf');
 });
 
-const lastMonth = () => {
-  const d = new Date();
-  d.setDate(1);
-  d.setMonth(d.getMonth() - 1);
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+const lastMonth = (c: Context<Env>) => {
+  const d = userNow(c);
+  return new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() - 1, 1)).toISOString().slice(0, 7);
 };
 
 /** Try statement import without your own PDF: processes the bundled sample. */
-app.post('/statements/sample', async (c) => processStatement(c, new Uint8Array(await generateSamplePdf(lastMonth())), 'Harbor-Bank-sample-statement.pdf'));
+app.post('/statements/sample', async (c) => processStatement(c, new Uint8Array(await generateSamplePdf(lastMonth(c))), 'Harbor-Bank-sample-statement.pdf'));
 
 /** Public download of the sample, for testing the real upload path on a phone. */
 app.get('/sample-statement.pdf', async (c) => {
-  const pdf = await generateSamplePdf(lastMonth());
+  const pdf = await generateSamplePdf(lastMonth(c));
   return c.body(new Uint8Array(pdf), 200, { 'Content-Type': 'application/pdf', 'Content-Disposition': 'attachment; filename="Harbor-Bank-sample-statement.pdf"' });
 });
 
@@ -546,7 +558,7 @@ app.post('/statements/:id/confirm', async (c) => {
   const st = await one('select id from statements where id=$1 and user_id=$2', [sid, id]);
   if (!st) return c.json({ error: 'Statement not found' }, 404);
   const rows = body.transactions.filter((t) => t.include !== false);
-  // Re-importing the same statement replaces its rows instead of duplicating them.
+  // Confirming twice replaces this upload's rows. A second upload of the same file is caught by markDuplicates.
   await q('delete from transactions where statement_id=$1', [sid]);
   for (let i = 0; i < rows.length; i += 200) {
     const chunk = rows.slice(i, i + 200);
@@ -618,7 +630,7 @@ app.post('/chat', async (c) => {
   const history = await q<{ role: 'user' | 'assistant'; content: string }>('select role,content from messages where conversation_id=$1 order by created_at', [convId]);
   const memory = (await q<{ summary: string }>(`select summary from conversations where user_id=$1 and id<>$2 and summary is not null order by updated_at desc limit 4`, [id, convId])).map((r) => r.summary);
   const data = await loadUserData(id);
-  const reply = await askNemo(data, history, memory);
+  const reply = await askNemo(data, history, memory, userNow(c));
   const meta = { mood: reply.mood, cards: reply.cards, suggestions: reply.suggestions, grounded: reply.grounded, lang: reply.lang };
   const [asst] = await q('insert into messages(conversation_id,role,content,meta) values($1,$2,$3,$4) returning id,role,content,meta,created_at', [convId, 'assistant', reply.text, JSON.stringify(meta)]);
   const conv = await one<{ title: string }>('select title from conversations where id=$1', [convId]);

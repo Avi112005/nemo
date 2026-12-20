@@ -14,7 +14,7 @@ import { api } from '@/lib/api';
 import { invalidateMoney, useIncomes, useSnapshot, useStatements, useTransactions } from '@/lib/queries';
 import { dayLabel, money, monthLabel, shiftMonth, shortDate } from '@/lib/format';
 import { confirm } from '@/lib/confirm';
-import { toMonthly } from '@/lib/onboarding';
+import { monthlyTotal, toMonthly } from '@/lib/onboarding';
 import { C, CAT, EXPENSE_CATS, F, R, cat } from '@/theme';
 
 export default function Money() {
@@ -205,7 +205,7 @@ function IncomeTab() {
   const incomes = useIncomes();
   const statements = useStatements();
   const snap = useSnapshot();
-  const total = (incomes.data ?? []).reduce((s, i) => s + (i.frequency === 'irregular' ? 0 : toMonthly(i.amount, i.frequency)), 0);
+  const total = monthlyTotal(incomes.data ?? []);
 
   const removeStatement = async (s: any) => {
     if (!(await confirm('Remove this statement?', `${s.filename} and the ${s.summary?.count ?? ''} transactions imported from it will be deleted.`, 'Remove'))) return;

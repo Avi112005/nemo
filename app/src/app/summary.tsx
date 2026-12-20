@@ -34,15 +34,15 @@ export default function Summary() {
     const p = history.data?.find((h) => h.month === shiftMonth(s.month, -1));
     return p ?? null;
   }, [history.data, s]);
-  const net = s ? (s.income.actual || s.income.stated) - s.spent.actual : 0;
-  const mood: NemoMood = !s ? 'thinking' : net < 0 ? 'concerned' : net > (s.income.actual || s.income.stated) * 0.2 ? 'proud' : 'happy';
+  const income = s?.income.forMonth ?? 0;
+  const net = s ? income - s.spent.actual : 0;
+  const mood: NemoMood = !s ? 'thinking' : net < 0 ? 'concerned' : net > income * 0.2 ? 'proud' : 'happy';
   const verdict = !s
     ? ''
     : net < 0
       ? `${s.isCurrentMonth ? 'So far you’ve' : 'You'} spent ${money(-net)} more than came in. Let’s find the leak together.`
       : `${s.isCurrentMonth ? 'So far you’ve kept' : 'You kept'} ${money(net)} of what came in${prev ? `, and spent ${s.spent.actual > prev.spent ? `${money(s.spent.actual - prev.spent)} more` : `${money(prev.spent - s.spent.actual)} less`} than the month before` : ''}.`;
 
-  const income = s ? s.income.actual || s.income.stated : 0;
   // Honest stamp: overspending wins over a nice savings rate.
   const stamp =
     !s || net < 0
@@ -95,7 +95,7 @@ export default function Summary() {
               </View>
               <Perforation />
               <View style={{ paddingHorizontal: 16, paddingVertical: 10, gap: 7 }}>
-                <ReceiptLine label="Came in" value={money(s.income.actual || s.income.stated)} note={!s.income.actual ? 'est.' : undefined} strong />
+                <ReceiptLine label="Came in" value={money(income)} note={s.income.basis === 'estimate' ? 'est.' : undefined} strong />
                 {s.spent.byCategory
                   .filter((r) => r.actual > 0)
                   .slice(0, 7)

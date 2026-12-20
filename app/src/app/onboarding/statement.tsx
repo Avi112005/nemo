@@ -5,7 +5,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import * as DocumentPicker from 'expo-document-picker';
 import { router, useLocalSearchParams } from 'expo-router';
 import { useQueryClient } from '@tanstack/react-query';
-import { AlertTriangle, ArrowLeft, Check, CircleCheck, FileText, Lock, ScanLine, ShieldCheck, Upload } from 'lucide-react-native';
+import { AlertTriangle, ArrowLeft, Check, CircleCheck, Copy, FileText, Lock, ScanLine, ShieldCheck, Upload } from 'lucide-react-native';
 import { Nemo, type NemoMood } from '@/components/nemo/Nemo';
 import { Button, CatIcon, IconButton, PressScale, Txt, toast } from '@/components/ui';
 import { AmountInput } from '@/components/OnboardingKit';
@@ -15,7 +15,7 @@ import { money, shortDate } from '@/lib/format';
 import { haptic } from '@/lib/haptics';
 import { C, CAT, EXPENSE_CATS, F, INCOME_CATS, R, cat, shadow } from '@/theme';
 
-type PTx = { id: string; date: string; description: string; amount: number; type: 'income' | 'expense'; category: string; confidence: 'high' | 'low'; include: boolean };
+type PTx = { id: string; date: string; description: string; amount: number; type: 'income' | 'expense'; category: string; confidence: 'high' | 'low'; include: boolean; duplicate?: boolean };
 type Result = {
   id: string;
   filename: string;
@@ -101,14 +101,15 @@ export default function StatementScreen() {
 
   const counts = useMemo(
     () => ({
-      review: txs.filter((t) => t.confidence === 'low').length,
+      review: txs.filter((t) => t.confidence === 'low' && !t.duplicate).length,
+      duplicates: txs.filter((t) => t.duplicate && !t.include).length,
       income: txs.filter((t) => t.include && t.type === 'income').reduce((s, t) => s + t.amount, 0),
       expense: txs.filter((t) => t.include && t.type === 'expense').reduce((s, t) => s + t.amount, 0),
       included: txs.filter((t) => t.include).length,
     }),
     [txs],
   );
-  const shown = txs.filter((t) => (filter === 'all' ? true : filter === 'review' ? t.confidence === 'low' : t.type === filter));
+  const shown = txs.filter((t) => (filter === 'all' ? true : filter === 'review' ? t.confidence === 'low' && !t.duplicate : t.type === filter));
   const update = (id: string, p: Partial<PTx>) => setTxs((xs) => xs.map((t) => (t.id === id ? { ...t, ...p, confidence: p.category ? 'high' : t.confidence } : t)));
 
   const confirm = async () => {
@@ -120,7 +121,9 @@ export default function StatementScreen() {
       // Combine with onboarding: statement totals become monthly estimates if the user hasn't given any.
       if (useEstimates && !expensesDone) {
         const by: Record<string, number> = {};
-        for (const t of txs) if (t.include && t.type === 'expense') by[t.category] = (by[t.category] ?? 0) + t.amount;
+        // Rows already in Nemo are still part of what these months cost.
+        const span = monthsCovered(result.parsed.periodStart, result.parsed.periodEnd);
+        for (const t of txs) if ((t.include || t.duplicate) && t.type === 'expense') by[t.category] = (by[t.category] ?? 0) + t.amount / span;
         const { debt, ...rest } = by;
         const rounded = Object.fromEntries(Object.entries(rest).map(([k, v]) => [k, Math.round(v / 100) * 100]));
         const me = await api('/me');
@@ -263,6 +266,17 @@ export default function StatementScreen() {
               </View>
             ) : null}
 
+            {counts.duplicates ? (
+              <View style={{ marginTop: 10, flexDirection: 'row', gap: 10, alignItems: 'center', padding: 12, borderRadius: R.md, backgroundColor: C.sunTint }}>
+                <Copy size={18} color="#8A6410" />
+                <Text style={{ flex: 1, fontFamily: F.semi, fontSize: 13, lineHeight: 18, color: '#6B5214' }}>
+                  {counts.duplicates === txs.length
+                    ? 'You already have every transaction on this statement, so there’s nothing new to add.'
+                    : `${counts.duplicates} ${counts.duplicates === 1 ? 'is' : 'are'} already in Nemo, so I’ve left ${counts.duplicates === 1 ? 'it' : 'them'} out. Tap a row to include it anyway.`}
+                </Text>
+              </View>
+            ) : null}
+
             {result.summary.detectedSalary && !hasIncome ? (
               <Toggle
                 on={useSalary}
@@ -299,9 +313,9 @@ export default function StatementScreen() {
                       <Text numberOfLines={1} style={{ fontFamily: F.semi, fontSize: 14.5, color: C.ink, textDecorationLine: t.include ? 'none' : 'line-through' }}>
                         {t.description}
                       </Text>
-                      <Text style={{ fontFamily: F.body, fontSize: 12.5, color: t.confidence === 'low' ? '#8A6410' : C.ink2, marginTop: 2 }}>
+                      <Text style={{ fontFamily: F.body, fontSize: 12.5, color: t.duplicate || t.confidence === 'low' ? '#8A6410' : C.ink2, marginTop: 2 }}>
                         {shortDate(t.date)} · {cat(t.category).label}
-                        {t.confidence === 'low' ? ' · check category' : ''}
+                        {t.duplicate ? ' · already in Nemo' : t.confidence === 'low' ? ' · check category' : ''}
                       </Text>
                     </View>
                     <Text style={{ fontFamily: F.bold, fontSize: 14.5, color: t.type === 'income' ? C.mintDeep : C.ink, fontVariant: ['tabular-nums'] }}>{money(t.type === 'income' ? t.amount : -t.amount)}</Text>
@@ -315,7 +329,7 @@ export default function StatementScreen() {
             </View>
           </ScrollView>
           <View style={{ position: 'absolute', left: 0, right: 0, bottom: 0, padding: 20, paddingBottom: insets.bottom + 14, backgroundColor: 'rgba(251,246,238,0.97)', borderTopWidth: 1, borderTopColor: C.lineSoft }}>
-            <Button title={`Import ${counts.included} transactions`} onPress={confirm} loading={importing} disabled={!counts.included} />
+            {counts.included ? <Button title={`Import ${counts.included} transaction${counts.included === 1 ? '' : 's'}`} onPress={confirm} loading={importing} /> : <Button title="Done" onPress={back} />}
           </View>
         </>
       )}
@@ -336,6 +350,13 @@ export default function StatementScreen() {
       )}
     </View>
   );
+}
+
+/** A three-month statement must be averaged before it can stand in for one month's plan. */
+function monthsCovered(start: string | null, end: string | null) {
+  if (!start || !end) return 1;
+  const days = (Date.parse(end) - Date.parse(start)) / 86_400_000 + 1;
+  return Math.max(1, Math.round(days / 30.4));
 }
 
 const ERR_TITLE: Record<string, string> = {

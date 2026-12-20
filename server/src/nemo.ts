@@ -1,5 +1,5 @@
 import { chat, llmEnabled, type ChatMsg, type ToolDef } from './llm.js';
-import { computeSnapshot, fmt, monthKey, toMonthly, type Snapshot, type UserData } from './finance.js';
+import { computeSnapshot, fmt, isMonth, monthKey, toMonthly, type Snapshot, type UserData } from './finance.js';
 import { CATEGORY_LABEL, DISCRETIONARY, EXPENSE_CATEGORIES } from './categories.js';
 
 export type Mood = 'happy' | 'proud' | 'concerned' | 'thinking' | 'neutral' | 'excited';
@@ -112,8 +112,9 @@ const TOOLS: ToolDef[] = [
   },
 ];
 
-function runTool(name: string, args: any, data: UserData): { result: any; card?: Card; source: string } {
-  const snap = computeSnapshot(data, args?.month);
+function runTool(name: string, args: any, data: UserData, today: Date): { result: any; card?: Card; source: string } {
+  if (args?.month != null && !isMonth(args.month)) return { result: { error: 'month must be YYYY-MM' }, source: '' };
+  const snap = computeSnapshot(data, args?.month, today);
   const c = snap.currency;
   switch (name) {
     case 'get_overview': {
@@ -122,6 +123,8 @@ function runTool(name: string, args: any, data: UserData): { result: any; card?:
         currency: c,
         incomeStatedMonthly: snap.income.stated,
         incomeReceivedThisMonth: snap.income.actual,
+        incomeStillExpectedThisMonth_estimate: snap.income.pending,
+        incomeUsedForLeft: snap.income.forMonth,
         incomeBasisForLeft: snap.income.basis,
         spentThisMonth: snap.spent.actual,
         previousMonthSpent: snap.spent.previousMonth,
@@ -185,7 +188,7 @@ function runTool(name: string, args: any, data: UserData): { result: any; card?:
       const base = snap.budget.left ?? snap.leftThisMonth;
       const after = base != null ? base - amount : null;
       const dailyAfter = after != null && snap.daysLeft > 0 ? Math.max(0, after) / snap.daysLeft : null;
-      const cushion = (snap.budget.total ?? snap.income.stated) * 0.12;
+      const cushion = (snap.budget.total ?? snap.income.forMonth) * 0.12;
       const verdict = after == null ? 'unknown' : after < 0 ? 'no' : after < cushion ? 'tight' : 'yes';
       const result = { amount, item: args.item, availableBefore: base, availableAfter: after, dailyAllowanceAfter: dailyAfter, daysLeft: snap.daysLeft, verdict, basis: snap.budget.left != null ? 'budget left' : 'income minus spending' };
       return { result, card: { type: 'afford', data: { ...result, currency: c } }, source: snap.budget.left != null ? 'your budget' : 'income & spending' };
@@ -197,9 +200,10 @@ function runTool(name: string, args: any, data: UserData): { result: any; card?:
     case 'get_commitments': {
       const housing = snap.spent.byCategory.find((x) => x.category === 'housing')?.actual || Number(snap.plan.plannedExpenses.housing) || 0;
       const bills = snap.spent.byCategory.find((x) => x.category === 'bills')?.actual || Number(snap.plan.plannedExpenses.bills) || 0;
+      const loans = monthlyDebt(snap);
       const items = [
         { label: 'Housing', amount: housing },
-        { label: 'Loan repayments', amount: snap.commitments.debtRepayment },
+        { label: 'Loan repayments', amount: loans },
         { label: 'Bills & utilities', amount: bills },
         { label: 'Subscriptions', amount: snap.subscriptions.monthly },
         ...snap.commitments.items,
@@ -219,7 +223,7 @@ function pickOverview(s: Snapshot) {
     currency: s.currency,
     left: s.leftThisMonth,
     leftBasis: s.income.basis,
-    income: s.income.basis === 'actual' ? s.income.actual : s.income.stated,
+    income: s.income.forMonth,
     spent: s.spent.actual,
     budget: s.budget.total,
     budgetLeft: s.budget.left,
@@ -228,13 +232,16 @@ function pickOverview(s: Snapshot) {
   };
 }
 
+/** Loan repayments: what the user told us, else the EMIs seen in their transactions. */
+const monthlyDebt = (s: Snapshot) => s.commitments.debtRepayment || s.spent.byCategory.find((x) => x.category === 'debt')?.actual || 0;
+
 export function savingsPlan(s: Snapshot) {
   const income = s.income.stated || s.income.actual;
   if (!income) return { available: false as const };
   const pe = s.plan.plannedExpenses;
   // Plan first (stable through the month), recorded spending where nothing was planned.
   const actualOr = (cat: string) => (pe[cat] != null ? Number(pe[cat]) : s.spent.byCategory.find((x) => x.category === cat)?.actual || 0);
-  const needs = ['housing', 'groceries', 'transport', 'bills', 'health', 'education'].reduce((a, c) => a + actualOr(c), 0) + s.commitments.debtRepayment;
+  const needs = ['housing', 'groceries', 'transport', 'bills', 'health', 'education'].reduce((a, c) => a + actualOr(c), 0) + monthlyDebt(s);
   const wants = [...DISCRETIONARY].reduce((a, c) => a + actualOr(c), 0) + actualOr('other');
   // 50/30/20 guideline, but never recommend saving more than what's realistically free.
   const free = Math.max(0, income - needs - wants);
@@ -256,7 +263,7 @@ export function savingsPlan(s: Snapshot) {
 function profileBrief(data: UserData) {
   const p = data.profile;
   const c = p.currency ?? 'INR';
-  const incomes = data.incomes.map((i) => `${i.label} (${i.source}) ${fmt(i.amount, c)} ${i.frequency} ≈ ${fmt(toMonthly(i.amount, i.frequency), c)}/mo`);
+  const incomes = data.incomes.map((i) => `${i.label} (${i.source}) ${fmt(i.amount, c)} ${i.frequency === 'irregular' ? 'on and off (not counted as monthly income)' : `${i.frequency} ≈ ${fmt(toMonthly(i.amount, i.frequency), c)}/mo`}`);
   return [
     `Name: ${p.name ?? 'unknown'}; age range: ${p.ageRange ?? 'unknown'}; employment: ${p.employment ?? 'unknown'}${p.occupation ? ` (${p.occupation})` : ''}.`,
     `Currency: ${c}.`,
@@ -280,7 +287,7 @@ function systemPrompt(data: UserData, memory: string[], today: Date) {
   const pref = languagePref(data.profile);
   return `You are Nemo, a warm, sharp personal finance companion inside the Nemo app. You are a small mint-green character; you speak like a smart friend who is good with money — plain words, short sentences, no lectures, no hype.
 
-Today is ${today.toDateString()}. The default month for questions is ${snap.monthLabel}${snap.isCurrentMonth ? ' (current month)' : ' (latest month with data)'}. Available months with transactions: ${snap.months.join(', ') || 'none'}.
+Today is ${today.toLocaleDateString('en-US', { timeZone: 'UTC', weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })}. The default month for questions is ${snap.monthLabel}${snap.isCurrentMonth ? ' (current month)' : ' (latest month with data)'}. Available months with transactions: ${snap.months.join(', ') || 'none'}.
 
 USER PROFILE (from onboarding):
 ${profileBrief(data)}
@@ -310,7 +317,7 @@ export async function askNemo(
   data: UserData,
   history: { role: 'user' | 'assistant'; content: string }[],
   memory: string[],
-  today = new Date(),
+  today: Date,
 ): Promise<NemoReply> {
   if (!llmEnabled()) return fallbackAnswer(data, history[history.length - 1]?.content ?? '', today);
 
@@ -327,7 +334,7 @@ export async function askNemo(
           try {
             args = JSON.parse(call.function.arguments || '{}');
           } catch {}
-          const out = runTool(call.function.name, args, data);
+          const out = runTool(call.function.name, args, data, today);
           if (out.card && !cards.some((c) => c.type === out.card!.type)) cards.push(out.card);
           if (out.source) grounded.add(out.source);
           messages.push({ role: 'tool', tool_call_id: call.id, content: JSON.stringify(out.result) });
@@ -362,7 +369,7 @@ function parseTail(raw: string): Pick<NemoReply, 'text' | 'mood' | 'suggestions'
  * Deterministic answers for the core questions, built from the same tools. Used
  * when no LLM key is configured or the provider fails — Nemo never goes dark.
  */
-export function fallbackAnswer(data: UserData, question: string, today = new Date()): NemoReply {
+export function fallbackAnswer(data: UserData, question: string, today: Date): NemoReply {
   return { ...fallbackCore(data, question, today), lang: 'en' };
 }
 
@@ -387,7 +394,7 @@ function fallbackCore(data: UserData, question: string, today: Date): Omit<NemoR
   const s = computeSnapshot(data, undefined, today);
   const c = s.currency;
   const ql = question.toLowerCase();
-  const use = (name: string, args: any = {}) => runTool(name, args, data);
+  const use = (name: string, args: any = {}) => runTool(name, args, data, today);
   const noData = s.txCount === 0 && !s.income.stated;
   if (noData) {
     return {
@@ -428,12 +435,12 @@ function fallbackCore(data: UserData, question: string, today: Date): Omit<NemoR
   const CAT_WORDS: [string, RegExp][] = [
     ['dining', /dining|eating out|food|swiggy|zomato|restaurant|khana|khane/],
     ['groceries', /grocer|ration|sabzi|blinkit|zepto|bigbasket/],
-    ['transport', /transport|uber|ola|cab|fuel|petrol|metro|commute/],
+    ['transport', /transport|uber|\bola\b|\bcabs?\b|fuel|petrol|\bmetro\b|commute/],
     ['shopping', /shopping|clothes|amazon|myntra|flipkart/],
     ['entertainment', /entertainment|movies?|concert|games?/],
     ['bills', /bills?|electricity|utilit|recharge|wifi|internet/],
     ['health', /health|medical|medicine|doctor|gym|pharmacy/],
-    ['housing', /rent|housing|kiraya/],
+    ['housing', /\brent\b|housing|kiraya/],
   ];
   const catHit = /spen[dt]|kharch|cost|paid|pay/.test(ql) ? CAT_WORDS.find(([, re]) => re.test(ql)) : undefined;
   if (catHit) {
@@ -498,7 +505,7 @@ function fallbackCore(data: UserData, question: string, today: Date): Omit<NemoR
       grounded: [cat.source],
     };
   }
-  if (/commit|debt|loan|emi|fixed|karz|kist/.test(ql)) {
+  if (/commit|debt|loan|\bemis?\b|fixed|karz|\bkist/.test(ql)) {
     const cm = use('get_commitments');
     const it = cm.result.items;
     return {
@@ -518,8 +525,8 @@ function fallbackCore(data: UserData, question: string, today: Date): Omit<NemoR
     s.leftThisMonth == null
       ? `You've spent **${fmt(s.spent.actual, c)}** in ${s.monthLabel.split(' ')[0]}. Add your income and I can tell you what's left.`
       : over
-        ? `You've spent **${fmt(s.spent.actual, c)}** this month — that's ${fmt(-s.leftThisMonth, c)} more than your ${s.income.basis === 'actual' ? 'recorded' : 'expected'} income of ${fmt(s.income.basis === 'actual' ? s.income.actual : s.income.stated, c)}. Let's look at where to pull back.`
-        : `You have **${fmt(s.leftThisMonth, c)}** left in ${s.monthLabel.split(' ')[0]} after ${fmt(s.spent.actual, c)} of spending${s.income.basis === 'estimate' ? ' (based on the income in your profile)' : ''}.${s.budget.dailyAllowance ? ` That's about ${fmt(s.budget.dailyAllowance, c)} a day for the next ${s.daysLeft} days.` : ''}`;
+        ? `You've spent **${fmt(s.spent.actual, c)}** this month — that's ${fmt(-s.leftThisMonth, c)} more than your ${s.income.basis === 'actual' ? 'recorded' : 'expected'} income of ${fmt(s.income.forMonth, c)}. Let's look at where to pull back.`
+        : `You have **${fmt(s.leftThisMonth, c)}** left in ${s.monthLabel.split(' ')[0]} after ${fmt(s.spent.actual, c)} of spending${s.income.basis === 'estimate' ? ` (counting ${fmt(s.income.pending, c)} of regular income that isn't recorded yet)` : ''}.${s.budget.dailyAllowance ? ` That's about ${fmt(s.budget.dailyAllowance, c)} a day for the next ${s.daysLeft} days.` : ''}`;
   return {
     text,
     mood: over ? 'concerned' : 'happy',
