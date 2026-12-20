@@ -1,6 +1,7 @@
 import { Platform } from 'react-native';
 import Constants from 'expo-constants';
 import * as SecureStore from 'expo-secure-store';
+import { File as LocalFile } from 'expo-file-system';
 import { create } from 'zustand';
 
 // ---------------------------------------------------------------- base URL
@@ -115,9 +116,11 @@ export async function api<T = any>(path: string, opts: { method?: string; body?:
       body: opts.form ?? (opts.body ? JSON.stringify(opts.body) : undefined),
       signal: ctrl.signal,
     });
-  } catch (e: any) {
+  } catch (e) {
+    console.warn(`[api] ${path} failed`, e);
     throw new ApiError(
-      e?.name === 'AbortError' ? 'Nemo’s server is taking too long to answer. Check your connection and try again.' : "Can't reach Nemo right now. Check your internet connection.",
+      // Expo's fetch doesn't name its abort error, so ask the signal whether we gave up waiting.
+      ctrl.signal.aborted ? 'Nemo’s server is taking too long to answer. Check your connection and try again.' : "Can't reach Nemo right now. Check your internet connection.",
       0,
     );
   } finally {
@@ -146,6 +149,17 @@ export async function upload<T = any>(path: string, file: { uri: string; name: s
   else if (Platform.OS === 'web') {
     const blob = await (await fetch(file.uri)).blob();
     form.append('file', blob, file.name);
-  } else form.append('file', { uri: file.uri, name: file.name, type: file.mimeType ?? 'application/octet-stream' } as any);
+  } else {
+    // Expo's fetch can't send React Native's `{ uri }` parts: it refuses them before anything
+    // leaves the phone. It does take any part that can hand over its bytes.
+    let bytes: Uint8Array;
+    try {
+      bytes = await new LocalFile(file.uri.startsWith('/') ? `file://${file.uri}` : file.uri).bytes();
+    } catch (e) {
+      console.warn('[upload] could not read', e);
+      throw new ApiError('I couldn’t open that file on your phone. Try choosing it again.', 0, undefined, 'unreadable');
+    }
+    form.append('file', { name: file.name, type: file.mimeType ?? 'application/octet-stream', bytes: async () => bytes } as any);
+  }
   return api<T>(path, { form, timeout });
 }

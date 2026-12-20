@@ -367,6 +367,7 @@ const ERR_TITLE: Record<string, string> = {
   too_large: 'That file is too big',
   corrupt: 'The file seems damaged',
   rate_limited: 'Let’s take a breather',
+  unreadable: 'That file didn’t open',
 };
 
 function FileCard({ name, size, preview, pages, failed }: { name: string; size?: number; preview: string | null; pages?: number; failed?: boolean }) {

@@ -560,12 +560,21 @@ async function processStatement(c: Context<Env>, buf: Uint8Array, name: string) 
   }
 }
 
+/** The app's uploads arrive with the file name URL-encoded ("My%20statement.pdf"). */
+const decodeName = (name: string) => {
+  try {
+    return decodeURIComponent(name);
+  } catch {
+    return name;
+  }
+};
+
 const statementLimit = limit(RULES.statement, 'user', 'That’s a lot of statements at once');
 app.post('/statements', statementLimit, async (c) => {
   const body = await c.req.parseBody();
   const file = body.file;
   if (!(file instanceof File)) return c.json({ error: 'No file received. Please choose a PDF.', code: 'no_file' }, 400);
-  return processStatement(c, new Uint8Array(await file.arrayBuffer()), clean(file.name).trim().slice(-120) || 'statement.pdf');
+  return processStatement(c, new Uint8Array(await file.arrayBuffer()), clean(decodeName(file.name)).trim().slice(-120) || 'statement.pdf');
 });
 
 const lastMonth = (c: Context<Env>) => {
