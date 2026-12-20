@@ -8,7 +8,7 @@ import { Bar, CatIcon, Est, PressScale, toast } from './ui';
 import { StackedBar } from './charts';
 import { CoinJar } from './CoinJar';
 import { Nemo } from './nemo/Nemo';
-import { api, useAuth } from '@/lib/api';
+import { api } from '@/lib/api';
 import { usePauses, type Pause } from '@/lib/queries';
 import { remindOptions, schedulePauseReminder, untilLabel, type RemindOption } from '@/lib/pauses';
 import { haptic } from '@/lib/haptics';
@@ -198,7 +198,6 @@ export function ChatCard({ card, messageId }: { card: { type: string; data: any 
  */
 function SleepOnIt({ item, amount, verdict, messageId }: { item?: string; amount: number; verdict: string; messageId?: string }) {
   const qc = useQueryClient();
-  const isDemo = useAuth((s) => s.isDemo);
   const pauses = usePauses();
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
@@ -214,7 +213,7 @@ function SleepOnIt({ item, amount, verdict, messageId }: { item?: string; amount
       void qc.invalidateQueries({ queryKey: ['pauses'] });
       haptic('success');
       toast({
-        title: `Sleeping on it ${opt.key === 'demo' ? 'for 30 seconds' : opt.label.toLowerCase()} 🌙`,
+        title: `Sleeping on it ${opt.label.toLowerCase()} 🌙`,
         body: scheduled ? 'I’ll nudge you then — even if the app is closed.' : 'It’s waiting on your home screen whenever you’re ready to decide.',
         tone: 'good',
       });
@@ -261,10 +260,10 @@ function SleepOnIt({ item, amount, verdict, messageId }: { item?: string; amount
     <Animated.View entering={FadeIn} style={{ marginTop: 12, backgroundColor: C.night, borderRadius: R.md, padding: 12 }}>
       <Text style={{ fontFamily: F.displayItalic, fontSize: 14.5, color: '#fff', marginBottom: 10 }}>When should I ask you again?</Text>
       <View style={{ flexDirection: 'row', gap: 8 }}>
-        {remindOptions(isDemo).map((o) => (
-          <PressScale key={o.key} disabled={!!busy} onPress={() => park(o)} style={{ flex: 1, minHeight: 54, borderRadius: R.sm, backgroundColor: o.key === 'demo' ? 'rgba(255,197,61,0.16)' : C.night2, borderWidth: 1, borderColor: o.key === 'demo' ? 'rgba(255,197,61,0.5)' : 'rgba(255,255,255,0.12)', alignItems: 'center', justifyContent: 'center', opacity: busy && busy !== o.key ? 0.5 : 1 }}>
+        {remindOptions().map((o) => (
+          <PressScale key={o.key} disabled={!!busy} onPress={() => park(o)} style={{ flex: 1, minHeight: 54, borderRadius: R.sm, backgroundColor: C.night2, borderWidth: 1, borderColor: 'rgba(255,255,255,0.12)', alignItems: 'center', justifyContent: 'center', opacity: busy && busy !== o.key ? 0.5 : 1 }}>
             <Text style={{ fontFamily: F.bold, fontSize: 13.5, color: '#fff' }}>{busy === o.key ? '…' : o.label}</Text>
-            <Text style={{ fontFamily: F.semi, fontSize: 11, color: o.key === 'demo' ? C.sun : 'rgba(255,255,255,0.6)', marginTop: 2 }}>{o.sub}</Text>
+            <Text style={{ fontFamily: F.semi, fontSize: 11, color: 'rgba(255,255,255,0.6)', marginTop: 2 }}>{o.sub}</Text>
           </PressScale>
         ))}
       </View>

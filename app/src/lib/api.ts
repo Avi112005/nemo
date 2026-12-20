@@ -40,9 +40,8 @@ type AuthState = {
   ready: boolean;
   token: string | null;
   user: User | null;
-  isDemo: boolean;
   hydrate: () => Promise<void>;
-  signIn: (token: string, user: User, isDemo?: boolean) => Promise<void>;
+  signIn: (token: string, user: User) => Promise<void>;
   signOut: () => Promise<void>;
 };
 
@@ -50,25 +49,24 @@ export const useAuth = create<AuthState>((set) => ({
   ready: false,
   token: null,
   user: null,
-  isDemo: false,
   hydrate: async () => {
     try {
       const raw = await store.get();
       if (raw) {
         const s = JSON.parse(raw);
-        set({ token: s.token, user: s.user, isDemo: !!s.isDemo, ready: true });
+        set({ token: s.token, user: s.user, ready: true });
         return;
       }
     } catch {}
     set({ ready: true });
   },
-  signIn: async (token, user, isDemo = false) => {
-    await store.set(JSON.stringify({ token, user, isDemo }));
-    set({ token, user, isDemo });
+  signIn: async (token, user) => {
+    await store.set(JSON.stringify({ token, user }));
+    set({ token, user });
   },
   signOut: async () => {
     await store.set(null);
-    set({ token: null, user: null, isDemo: false });
+    set({ token: null, user: null });
   },
 }));
 

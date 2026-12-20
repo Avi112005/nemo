@@ -2,6 +2,7 @@ import { useEffect } from 'react';
 import { create } from 'zustand';
 import { api, useAuth } from './api';
 import { invalidateMoney, type Profile } from './queries';
+import { toast } from '@/components/ui';
 
 export type SectionKey = 'personal' | 'income' | 'expenses' | 'savings' | 'goals';
 export const SECTIONS: { key: SectionKey; title: string; blurb: string; emoji: string; required?: boolean; voicePrompt: string }[] = [
@@ -91,6 +92,8 @@ const emptyDraft = (): Draft => ({ name: '', currency: 'INR', income: { frequenc
 type OBState = {
   draft: Draft;
   loaded: boolean;
+  /** Edited since it was last loaded or saved. A clean draft can be refreshed from the server; a dirty one can't. */
+  dirty: boolean;
   set: (patch: Partial<Draft>) => void;
   hydrateFrom: (profile: Profile, incomes: any[]) => void;
   reset: () => void;
@@ -99,13 +102,15 @@ type OBState = {
 export const useOnboarding = create<OBState>((set) => ({
   draft: emptyDraft(),
   loaded: false,
-  set: (patch) => set((s) => ({ draft: { ...s.draft, ...patch } })),
-  reset: () => set({ draft: emptyDraft(), loaded: false }),
+  dirty: false,
+  set: (patch) => set((s) => ({ draft: { ...s.draft, ...patch }, dirty: true })),
+  reset: () => set({ draft: emptyDraft(), loaded: false, dirty: false }),
   hydrateFrom: (p, incomes) =>
     set(() => {
       const primary = incomes.find((i) => i.is_primary) ?? incomes[0];
       return {
         loaded: true,
+        dirty: false,
         draft: {
           ...emptyDraft(),
           name: p.name ?? '',
@@ -118,7 +123,7 @@ export const useOnboarding = create<OBState>((set) => ({
           hasExtras: incomes.length > 1 ? true : undefined,
           expenses: { ...(p.plannedExpenses ?? {}) },
           savings: p.savings?.current,
-          hasDebt: p.debt?.total ? true : p.debt ? false : undefined,
+          hasDebt: p.debt?.total || p.debt?.monthlyRepayment ? true : p.debt ? false : undefined,
           debtTotal: p.debt?.total,
           monthlyRepayment: p.debt?.monthlyRepayment,
           commitments: p.commitments ?? [],
@@ -146,11 +151,17 @@ export async function saveSection(key: SectionKey, d: Draft, status: 'done' | 'p
       await api('/profile', { method: 'PATCH', body: { name: d.name.trim() || undefined, ageRange: d.ageRange, employment: d.employment, occupation: d.occupation, currency: d.currency, onboarding: { sections } } });
       break;
     case 'income': {
-      const existing = await api<any[]>('/incomes');
-      await Promise.all(existing.map((i) => api(`/incomes/${i.id}`, { method: 'DELETE' })));
-      if (d.income.amount)
-        await api('/incomes', { body: { label: d.income.label?.trim() || labelFor(d.income.source), source: d.income.source, amount: d.income.amount, frequency: d.income.frequency, is_primary: true } });
-      for (const e of d.extras) if (e.amount > 0) await api('/incomes', { body: { label: e.label || labelFor(e.source), source: e.source, amount: e.amount, frequency: e.frequency, is_primary: false } });
+      const row = (i: { label?: string; source: string; amount: number; frequency: string }, is_primary: boolean) => ({
+        label: i.label?.trim().slice(0, 60) || labelFor(i.source),
+        source: i.source,
+        amount: i.amount,
+        frequency: i.frequency,
+        is_primary,
+      });
+      const { amount } = d.income;
+      // Leaving early with the amount blank is an unfinished answer, not a request to delete what's saved.
+      if (amount || status !== 'partial')
+        await api('/incomes', { method: 'PUT', body: [...(amount ? [row({ ...d.income, amount }, true)] : []), ...d.extras.filter((e) => e.amount > 0).map((e) => row(e, false))] });
       await api('/profile', { method: 'PATCH', body: { onboarding: { sections } } });
       break;
     }
@@ -179,7 +190,18 @@ export async function saveSection(key: SectionKey, d: Draft, status: 'done' | 'p
       }
       break;
   }
+  // Refresh first: a clean draft is refilled from the cache, which must already hold this save.
   await invalidateMoney();
+  if (useOnboarding.getState().draft === d) useOnboarding.setState({ dirty: false });
+}
+
+/** Keep answers when someone leaves a section early. Opening one and backing out changes nothing. */
+export function saveOnLeave(key: SectionKey) {
+  const { draft, dirty } = useOnboarding.getState();
+  if (!dirty) return;
+  saveSection(key, draft, 'partial').catch(() => {
+    if (useOnboarding.getState().dirty) toast({ title: 'Couldn’t save your answers', body: 'They’re still filled in. Open the section again to save them.', tone: 'warn' });
+  });
 }
 
 const labelFor = (src: string) => INCOME_SOURCES.find((s) => s.key === src)?.label ?? 'Income';

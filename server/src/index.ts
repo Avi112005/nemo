@@ -13,7 +13,6 @@ import { pauseImpact } from './pauses.js';
 import { markDuplicates, readPdf, parseStatement, summarise, StatementError } from './statement.js';
 import { parseSection } from './onboarding.js';
 import { transcribe, llmEnabled, chat } from './llm.js';
-import { seedDemo } from './seed.js';
 import { generateSamplePdf } from './sample.js';
 import { isValidCategory } from './categories.js';
 
@@ -66,15 +65,6 @@ app.post('/auth/login', async (c) => {
   if (!u || !(await bcrypt.compare(body.password, u.password_hash)))
     return c.json({ error: "That email and password don't match. Check for typos and try again." }, 401);
   return c.json({ token: await issue(u.id), user: { id: u.id, email: u.email, name: u.name } });
-});
-
-/** One-tap demo: a fresh account pre-filled with three months of realistic data. */
-app.post('/auth/demo', async (c) => {
-  const email = `demo-${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}@demo.nemo.app`;
-  const hash = await bcrypt.hash(crypto.randomUUID(), 8);
-  const [u] = await q<{ id: string }>('insert into users(email,password_hash,name) values($1,$2,$3) returning id', [email, hash, 'Aarav']);
-  await seedDemo(u.id, userNow(c));
-  return c.json({ token: await issue(u.id), user: { id: u.id, email, name: 'Aarav' }, demo: true });
 });
 
 const auth = async (c: Context<Env>, next: () => Promise<void>) => {
@@ -141,6 +131,9 @@ app.patch('/profile', async (c) => {
   const id = c.get('userId');
   const cur = (await one<{ data: any }>('select data from profiles where user_id=$1', [id]))?.data ?? {};
   const merged = deepMerge(cur, patch);
+  // Leaving a section early sends "partial". That must not reopen one the user already finished.
+  for (const [key, status] of Object.entries(patch.onboarding?.sections ?? {}))
+    if (status === 'partial' && cur.onboarding?.sections?.[key] === 'done') merged.onboarding.sections[key] = 'done';
   await q('insert into profiles(user_id,data,updated_at) values($1,$2,now()) on conflict (user_id) do update set data=$2, updated_at=now()', [id, JSON.stringify(merged)]);
   if (patch.name) await q('update users set name=$1 where id=$2', [patch.name, id]);
   return c.json(merged);
@@ -201,6 +194,23 @@ app.post('/incomes', async (c) => {
   if (b.is_primary) await q('update incomes set is_primary=false where user_id=$1', [id]);
   const [row] = await q('insert into incomes(user_id,label,source,amount,frequency,is_primary) values($1,$2,$3,$4,$5,$6) returning *', [id, b.label, b.source, b.amount, b.frequency, b.is_primary ?? false]);
   return c.json(row);
+});
+/**
+ * Replace every income in one statement, so a dropped connection or a failed insert
+ * leaves the old list in place instead of an empty one.
+ */
+app.put('/incomes', async (c) => {
+  const list = z.array(incomeSchema).max(50).parse(await c.req.json());
+  const primary = list.findIndex((i) => i.is_primary);
+  const rows = await q(
+    `with gone as (delete from incomes where user_id=$1)
+     insert into incomes(user_id,label,source,amount,frequency,is_primary,created_at)
+     select $1, x->>'label', x->>'source', (x->>'amount')::float8, x->>'frequency', (x->>'is_primary')::boolean, now() + n * interval '1 millisecond'
+     from jsonb_array_elements($2::jsonb) with ordinality as t(x, n)
+     returning *`,
+    [c.get('userId'), JSON.stringify(list.map((i, n) => ({ ...i, is_primary: n === primary })))],
+  );
+  return c.json(rows);
 });
 app.patch('/incomes/:id', async (c) => {
   const b = incomeSchema.partial().parse(await c.req.json());

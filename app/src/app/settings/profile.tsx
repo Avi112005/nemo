@@ -4,7 +4,7 @@ import { useQueryClient } from '@tanstack/react-query';
 import { Screen } from '@/components/Screen';
 import { ChipRow } from '@/components/OnboardingKit';
 import { Button, Field, Txt, toast } from '@/components/ui';
-import { api, ApiError, useAuth } from '@/lib/api';
+import { api, ApiError } from '@/lib/api';
 import { invalidateMoney, useMe, type Language } from '@/lib/queries';
 import { LANGUAGES, languageOf } from '@/lib/language';
 import { AGE_RANGES, EMPLOYMENT } from '@/lib/onboarding';
@@ -14,7 +14,6 @@ import { haptic } from '@/lib/haptics';
 export default function ProfileSettings() {
   const qc = useQueryClient();
   const me = useMe();
-  const isDemo = useAuth((s) => s.isDemo);
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
   const [ageRange, setAge] = useState<string | undefined>();
@@ -42,7 +41,7 @@ export default function ProfileSettings() {
     setSaving(true);
     setErrors({});
     try {
-      if (!isDemo && email !== me.data?.user.email) await api('/me', { method: 'PATCH', body: { email } });
+      if (email !== me.data?.user.email) await api('/me', { method: 'PATCH', body: { email } });
       await api('/profile', { method: 'PATCH', body: { name: name.trim(), ageRange, employment, occupation: occupation.trim() || null, currency, language } });
       setCurrency(currency);
       haptic('success');
@@ -61,7 +60,7 @@ export default function ProfileSettings() {
     <Screen title="Profile" footer={<Button title="Save changes" onPress={save} loading={saving} />}>
       <View style={{ gap: 16 }}>
         <Field label="Name" value={name} onChangeText={setName} error={errors.name} autoCapitalize="words" />
-        <Field label="Email" value={isDemo ? 'Sample account' : email} editable={!isDemo} onChangeText={setEmail} keyboardType="email-address" autoCapitalize="none" error={errors.email} />
+        <Field label="Email" value={email} onChangeText={setEmail} keyboardType="email-address" autoCapitalize="none" error={errors.email} />
         <Field label="Occupation" placeholder="Optional" value={occupation} onChangeText={setOcc} />
         <View style={{ gap: 10 }}>
           <Txt v="label">Age range</Txt>

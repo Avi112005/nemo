@@ -6,11 +6,10 @@ import { Button, Field, Txt, toast } from '@/components/ui';
 import { api, ApiError, useAuth } from '@/lib/api';
 import { confirm } from '@/lib/confirm';
 import { haptic } from '@/lib/haptics';
-import { C } from '@/theme';
 
 export default function Account() {
   const qc = useQueryClient();
-  const { signOut, isDemo } = useAuth();
+  const { signOut } = useAuth();
   const [current, setCurrent] = useState('');
   const [next, setNext] = useState('');
   const [errors, setErrors] = useState<Record<string, string | null>>({});
@@ -48,18 +47,12 @@ export default function Account() {
 
   return (
     <Screen title="Account">
-      {!isDemo ? (
-        <View style={{ gap: 14 }}>
-          <Txt v="h3">Change password</Txt>
-          <Field label="Current password" value={current} onChangeText={setCurrent} secureTextEntry error={errors.current} autoComplete="current-password" />
-          <Field label="New password" value={next} onChangeText={setNext} secureTextEntry error={errors.next} hint="At least 8 characters" autoComplete="new-password" />
-          <Button title="Update password" onPress={change} loading={saving} disabled={!current || !next} />
-        </View>
-      ) : (
-        <Txt v="body" color={C.ink2}>
-          This is a sample account, so there’s no password to change.
-        </Txt>
-      )}
+      <View style={{ gap: 14 }}>
+        <Txt v="h3">Change password</Txt>
+        <Field label="Current password" value={current} onChangeText={setCurrent} secureTextEntry error={errors.current} autoComplete="current-password" />
+        <Field label="New password" value={next} onChangeText={setNext} secureTextEntry error={errors.next} hint="At least 8 characters" autoComplete="new-password" />
+        <Button title="Update password" onPress={change} loading={saving} disabled={!current || !next} />
+      </View>
       <View style={{ marginTop: 36, gap: 10 }}>
         <Txt v="h3">Delete account</Txt>
         <Txt v="bodySm">Removes everything Nemo knows about you, permanently.</Txt>

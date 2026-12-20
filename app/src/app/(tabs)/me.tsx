@@ -17,7 +17,7 @@ export default function Me() {
   const qc = useQueryClient();
   const me = useMe();
   const convs = useConversations();
-  const { signOut, isDemo } = useAuth();
+  const { signOut } = useAuth();
   const p = me.data?.profile;
   const snap = useSnapshot();
   const created = me.data?.user.created_at ? new Date(me.data.user.created_at) : null;
@@ -25,7 +25,7 @@ export default function Me() {
   const days = created ? Math.max(1, Math.ceil((Date.now() - created.getTime()) / 86400000)) : 1;
 
   const logout = async () => {
-    if (!(await confirm('Log out?', isDemo ? 'This sample account will be gone after you log out.' : 'You can log back in anytime — everything stays saved.', 'Log out', false))) return;
+    if (!(await confirm('Log out?', 'You can log back in anytime — everything stays saved.', 'Log out', false))) return;
     haptic('light');
     qc.clear();
     await signOut();
@@ -38,7 +38,7 @@ export default function Me() {
         <Skeleton h={110} r={24} style={{ marginTop: 16 }} />
       ) : (
         <Animated.View entering={FadeInDown.springify().damping(16)} style={{ marginTop: 16 }}>
-          <MemberCard eyebrow={`NEMO MEMBER${since ? ` · SINCE ${since.toUpperCase()}` : ''}`} name={p?.name ?? me.data?.user.name ?? ''} line={isDemo ? 'Sample account' : me.data?.user.email}>
+          <MemberCard eyebrow={`NEMO MEMBER${since ? ` · SINCE ${since.toUpperCase()}` : ''}`} name={p?.name ?? me.data?.user.name ?? ''} line={me.data?.user.email}>
             <View style={{ flexDirection: 'row', gap: 18, marginTop: 18 }}>
               <Stat n={snap.data?.goals.length ?? 0} label="jars" />
               <Stat n={convs.data?.length ?? 0} label="chats" />
@@ -47,13 +47,6 @@ export default function Me() {
           </MemberCard>
         </Animated.View>
       )}
-
-      {isDemo ? (
-        <PressScale onPress={async () => { qc.clear(); await signOut(); router.replace('/auth/sign-up'); }} style={{ marginTop: 12, backgroundColor: C.sunTint, borderRadius: R.lg, padding: 14 }}>
-          <Text style={{ fontFamily: F.bold, fontSize: 14.5, color: '#6B5214' }}>You’re exploring sample data</Text>
-          <Text style={{ fontFamily: F.body, fontSize: 13, color: '#6B5214', marginTop: 2 }}>Create your own free account to start with your real numbers →</Text>
-        </PressScale>
-      ) : null}
 
       <Group title="Your details">
         <Row icon={<UserRound size={19} color={C.ink} />} title="Profile" sub="Name, email, age, work, currency" onPress={() => router.push('/settings/profile')} />

@@ -11,7 +11,7 @@ import { useQueryClient } from '@tanstack/react-query';
 import { api } from '@/lib/api';
 import { Button, CatIcon, Field, IconButton, PressScale, Txt, toast } from '@/components/ui';
 import { AmountInput, ChipRow, Choice, Hint, NemoSays, Question, SectionProgress } from '@/components/OnboardingKit';
-import { AGE_RANGES, CHALLENGES, EMPLOYMENT, EXPENSE_FIELDS, FREQUENCIES, GOALS, INCOME_SOURCES, SECTIONS, monthlyIncome, saveSection, useEnsureDraft, useOnboarding, type Draft, type SectionKey } from '@/lib/onboarding';
+import { AGE_RANGES, CHALLENGES, EMPLOYMENT, EXPENSE_FIELDS, FREQUENCIES, GOALS, INCOME_SOURCES, SECTIONS, monthlyIncome, saveOnLeave, saveSection, useEnsureDraft, useOnboarding, type Draft, type SectionKey } from '@/lib/onboarding';
 import { CURRENCIES, money, setCurrency } from '@/lib/format';
 import { haptic } from '@/lib/haptics';
 import { C, F, R, cat } from '@/theme';
@@ -67,8 +67,7 @@ export default function SectionFlow() {
   };
   const goBack = () => {
     if (i === 0) {
-      // Leaving mid-section keeps answers and marks it as in progress.
-      void saveSection(section, d, 'partial').catch(() => {});
+      saveOnLeave(section);
       return router.canGoBack() ? router.back() : router.replace('/onboarding');
     }
     setI(i - 1);
@@ -85,7 +84,7 @@ export default function SectionFlow() {
         <Pressable
           hitSlop={10}
           onPress={() => {
-            void saveSection(section, d, 'partial').catch(() => {});
+            saveOnLeave(section);
             router.replace('/onboarding');
           }}
           accessibilityRole="button"

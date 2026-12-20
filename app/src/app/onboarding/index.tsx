@@ -23,17 +23,19 @@ export default function OnboardingHub() {
   const me = useMe();
   const incomes = useQuery({ queryKey: ['incomes'], queryFn: () => api<any[]>('/incomes') });
   const statements = useStatements();
-  const { loaded, hydrateFrom } = useOnboarding();
+  const { loaded, dirty, hydrateFrom } = useOnboarding();
   const [mode, setMode] = useState<'manual' | 'voice'>('manual');
   const signOut = useAuth((s) => s.signOut);
 
   useEffect(() => {
-    if (me.data && incomes.data && !loaded) {
-      hydrateFrom(me.data.profile, incomes.data);
+    if (!me.data || !incomes.data) return;
+    // Money can also change in the Money tab or a statement import, so follow the server unless there are unsaved answers.
+    if (!loaded || !dirty) hydrateFrom(me.data.profile, incomes.data);
+    if (!loaded) {
       setCurrency(me.data.profile.currency);
       if (me.data.profile.onboarding?.mode) setMode(me.data.profile.onboarding.mode);
     }
-  }, [me.data, incomes.data, loaded, hydrateFrom]);
+  }, [me.data, incomes.data, loaded, dirty, hydrateFrom]);
 
   const status = me.data?.profile.onboarding?.sections ?? {};
   const imported = (statements.data ?? []).some((s) => s.status === 'imported');

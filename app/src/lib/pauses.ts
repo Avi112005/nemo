@@ -19,15 +19,12 @@ const at8pm = (daysAhead: number) => {
   return d;
 };
 
-export function remindOptions(isDemo: boolean): RemindOption[] {
+export function remindOptions(): RemindOption[] {
   const in3 = at8pm(3);
-  const opts: RemindOption[] = [
+  return [
     { key: 'tomorrow', label: 'Tomorrow', sub: '8 pm', at: () => at8pm(1) },
     { key: '3days', label: 'In 3 days', sub: in3.toLocaleDateString('en-IN', { weekday: 'short' }), at: () => at8pm(3) },
   ];
-  // The sample account gets a short fuse so the whole loop can be shown live.
-  if (isDemo) opts.unshift({ key: 'demo', label: 'In 30 sec', sub: 'demo', at: () => new Date(Date.now() + 30_000) });
-  return opts;
 }
 
 export function pauseNudge(p: Pause) {

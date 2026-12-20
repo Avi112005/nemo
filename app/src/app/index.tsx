@@ -1,14 +1,13 @@
 import { useEffect, useRef, useState } from 'react';
-import { Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions, type NativeScrollEvent, type NativeSyntheticEvent, type ScrollViewInstance } from 'react-native';
+import { ScrollView, StyleSheet, Text, View, useWindowDimensions, type NativeScrollEvent, type NativeSyntheticEvent, type ScrollViewInstance } from 'react-native';
 import Animated, { Easing, FadeIn, FadeInDown, FadeInUp, FadeOut, useAnimatedStyle, useSharedValue, withDelay, withRepeat, withSequence, withSpring, withTiming } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { router } from 'expo-router';
 import { Nemo, type NemoMood, type NemoHandle } from '@/components/nemo/Nemo';
 import { CoinJar } from '@/components/CoinJar';
 import { Squiggle } from '@/components/Brand';
-import { Button, Txt, toast } from '@/components/ui';
+import { Button, Txt } from '@/components/ui';
 import { C, F, R, cat, shadow } from '@/theme';
-import { api, useAuth } from '@/lib/api';
 import { haptic } from '@/lib/haptics';
 
 const SLIDES: { eyebrow: string; title: string; body: string; mood: NemoMood }[] = [
@@ -26,10 +25,8 @@ export default function Welcome() {
   const areaTop = Math.max(insets.top + 36, (winH - insets.bottom - 450 - area) / 2 + 10);
   const [stage, setStage] = useState<'splash' | 'intro'>('splash');
   const [index, setIndex] = useState(0);
-  const [demoLoading, setDemoLoading] = useState(false);
   const nemoRef = useRef<NemoHandle>(null);
   const scroller = useRef<ScrollViewInstance>(null);
-  const signIn = useAuth((s) => s.signIn);
 
   // Splash choreography: drop in → land → wave → settle into intro.
   const drop = useSharedValue(-260);
@@ -72,19 +69,6 @@ export default function Welcome() {
   const next = () => {
     if (index < SLIDES.length - 1) scroller.current?.scrollTo({ x: (index + 1) * width, animated: true });
     else router.push('/auth/sign-up');
-  };
-
-  const demo = async () => {
-    setDemoLoading(true);
-    try {
-      const r = await api('/auth/demo', { method: 'POST' });
-      haptic('success');
-      await signIn(r.token, r.user, true);
-    } catch (e: any) {
-      toast({ title: 'Couldn’t open the demo', body: e.message, tone: 'warn' });
-    } finally {
-      setDemoLoading(false);
-    }
   };
 
   const mood = stage === 'splash' ? splashMood : SLIDES[index].mood;
@@ -144,12 +128,6 @@ export default function Welcome() {
           <View style={{ paddingHorizontal: 24, paddingBottom: Math.max(insets.bottom, 16) + 8, gap: 10 }}>
             <Button title={index < SLIDES.length - 1 ? 'Continue' : 'Create my account'} onPress={next} />
             <Button title="I already have an account" variant="ghost" onPress={() => router.push('/auth/sign-in')} />
-            <Pressable onPress={demo} disabled={demoLoading} style={styles.demo} accessibilityRole="button" accessibilityLabel="Explore with sample data">
-              <Text style={{ fontFamily: F.semi, fontSize: 13.5, color: C.ink2 }}>
-                {demoLoading ? 'Setting up a sample account…' : 'Just looking? '}
-                {!demoLoading && <Text style={{ color: C.mintInk, fontFamily: F.bold, textDecorationLine: 'underline' }}>Explore with sample data</Text>}
-              </Text>
-            </Pressable>
           </View>
         </Animated.View>
       )}
@@ -261,7 +239,6 @@ const styles = StyleSheet.create({
   wordmark: { position: 'absolute', left: 0, right: 0, alignItems: 'center', gap: 6 },
   word: { fontFamily: F.displayBold, fontSize: 64, letterSpacing: -2.5, color: C.ink },
   dots: { flexDirection: 'row', gap: 6, paddingHorizontal: 28, marginTop: 22, marginBottom: 22 },
-  demo: { alignItems: 'center', paddingVertical: 6 },
   mini: { backgroundColor: '#fff', borderRadius: R.md, paddingHorizontal: 12, paddingVertical: 10, ...shadow(2) },
   bubble: { borderRadius: 16, paddingHorizontal: 12, paddingVertical: 9, ...shadow(2) },
 });
