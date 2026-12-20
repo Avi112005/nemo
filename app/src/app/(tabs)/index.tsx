@@ -120,7 +120,7 @@ function DockedPill({ s, scrollY, top }: { s: Snapshot; scrollY: SharedValue<num
   const base = s.budget.total ?? s.income.forMonth;
   const avail = s.budget.left ?? s.leftThisMonth ?? 0;
   return (
-    <Animated.View pointerEvents="box-none" style={[{ position: 'absolute', top: top + 6, left: 0, right: 0, alignItems: 'center' }, a]}>
+    <Animated.View pointerEvents="none" style={[{ position: 'absolute', top: top + 6, left: 0, right: 0, alignItems: 'center' }, a]}>
       <BlurView intensity={40} tint="light" style={{ flexDirection: 'row', alignItems: 'center', gap: 8, paddingLeft: 8, paddingRight: 16, paddingVertical: 6, borderRadius: R.pill, overflow: 'hidden', backgroundColor: 'rgba(255,253,248,0.88)', borderWidth: 1, borderColor: C.lineSoft, ...shadow(2) }}>
         <CoinJar level={base ? Math.max(0, avail) / base : 0} width={26} />
         <Text style={{ fontFamily: F.display, fontSize: 17, color: (s.leftThisMonth ?? 0) < 0 ? C.coral : C.ink, fontVariant: ['tabular-nums'] }}>{money(s.leftThisMonth ?? 0)}</Text>

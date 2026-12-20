@@ -178,7 +178,7 @@ export default function ChatScreen() {
   const empty = !messages.length && !conv.isLoading;
 
   return (
-    <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : undefined} style={{ flex: 1, backgroundColor: C.paper }}>
+    <KeyboardAvoidingView behavior="padding" style={{ flex: 1, backgroundColor: C.paper }}>
       {/* Header */}
       <View style={{ paddingTop: insets.top + 6, paddingHorizontal: 14, paddingBottom: 8, flexDirection: 'row', alignItems: 'center', gap: 8, borderBottomWidth: empty ? 0 : 1, borderBottomColor: C.lineSoft, backgroundColor: C.paper }}>
         <IconButton label="Back" tone="clear" onPress={() => (router.canGoBack() ? router.back() : router.replace('/(tabs)'))}>

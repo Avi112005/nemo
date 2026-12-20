@@ -87,7 +87,15 @@ export function Tape({ color = 'rgba(255,197,61,0.55)', rotate = -3, style }: { 
   return <View pointerEvents="none" style={[{ position: 'absolute', top: -9, alignSelf: 'center', width: 64, height: 18, backgroundColor: color, borderRadius: 2, transform: [{ rotate: `${rotate}deg` }] }, style]} />;
 }
 
-/** Very subtle printed-paper grain over the whole app. */
+/**
+ * Very subtle printed-paper grain over the whole app. It sits above every screen, so it must
+ * let touches through, and on Android only a View can: an Image ignores `pointerEvents` and
+ * would swallow every tap in the app.
+ */
 export function PaperGrain() {
-  return <Image source={require('../../assets/images/grain.png')} resizeMode="repeat" pointerEvents="none" style={[StyleSheet.absoluteFill, { width: '100%', height: '100%', opacity: 0.35 }]} />;
+  return (
+    <View pointerEvents="none" style={StyleSheet.absoluteFill}>
+      <Image source={require('../../assets/images/grain.png')} resizeMode="repeat" style={{ width: '100%', height: '100%', opacity: 0.35 }} />
+    </View>
+  );
 }

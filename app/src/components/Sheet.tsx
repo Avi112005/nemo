@@ -1,5 +1,5 @@
 import { useEffect, type ReactNode } from 'react';
-import { KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, View, useWindowDimensions } from 'react-native';
+import { KeyboardAvoidingView, Pressable, ScrollView, StyleSheet, View, useWindowDimensions } from 'react-native';
 import Animated, { Easing, runOnJS, useAnimatedStyle, useSharedValue, withSpring, withTiming } from 'react-native-reanimated';
 import { Gesture, GestureDetector } from 'react-native-gesture-handler';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -51,7 +51,7 @@ export function Sheet({ title, subtitle, children, footer, onClose }: { title?: 
       <Animated.View style={[StyleSheet.absoluteFill, { backgroundColor: '#0B1A18' }, dimStyle]}>
         <Pressable style={StyleSheet.absoluteFill} onPress={close} accessibilityLabel="Close" />
       </Animated.View>
-      <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : undefined} style={{ flex: 1, justifyContent: 'flex-end' }} pointerEvents="box-none">
+      <KeyboardAvoidingView behavior="padding" style={{ flex: 1, justifyContent: 'flex-end' }} pointerEvents="box-none">
         <Animated.View style={[styles.sheet, { maxHeight: height * 0.92, paddingBottom: Math.max(insets.bottom, 16) }, sheetStyle]}>
           <GestureDetector gesture={pan}>
             <View style={{ paddingTop: 10, paddingBottom: 6, alignItems: 'center' }}>
@@ -81,5 +81,6 @@ export function Sheet({ title, subtitle, children, footer, onClose }: { title?: 
 export const sheetClose = () => router.canGoBack() && router.back();
 
 const styles = StyleSheet.create({
-  sheet: { backgroundColor: C.paper, borderTopLeftRadius: R.xl + 4, borderTopRightRadius: R.xl + 4, width: '100%', maxWidth: 640, alignSelf: 'center' },
+  // flexShrink lets a tall form scroll inside the space the keyboard leaves.
+  sheet: { flexShrink: 1, backgroundColor: C.paper, borderTopLeftRadius: R.xl + 4, borderTopRightRadius: R.xl + 4, width: '100%', maxWidth: 640, alignSelf: 'center' },
 });

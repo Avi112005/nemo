@@ -1,6 +1,6 @@
 import { useEffect } from 'react';
 import Animated, { useAnimatedStyle, useSharedValue, withSpring } from 'react-native-reanimated';
-import { Text, View } from 'react-native';
+import { StyleSheet, Text, View } from 'react-native';
 import { Redirect, Tabs, router } from 'expo-router';
 import type { ComponentProps } from 'react';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -74,12 +74,13 @@ function TabBar({ state, navigateToTab }: BottomTabBarProps) {
     );
   };
   return (
-    <View pointerEvents="box-none" style={{ position: 'absolute', left: 0, right: 0, bottom: 0, paddingBottom: Math.max(insets.bottom, 10), paddingHorizontal: 14 }}>
-      <View style={{ borderRadius: 30, ...shadow(3) }}>
-      <BlurView intensity={40} tint="light" style={{ flexDirection: 'row', alignItems: 'center', backgroundColor: 'rgba(255,253,248,0.82)', borderRadius: 30, paddingHorizontal: 6, borderWidth: 1, borderColor: 'rgba(235,226,211,0.9)', overflow: 'hidden' }}>
+    <View pointerEvents="box-none" style={{ position: 'absolute', left: 0, right: 0, bottom: 0, paddingTop: 34, paddingBottom: Math.max(insets.bottom, 10), paddingHorizontal: 14 }}>
+      <View style={{ flexDirection: 'row', alignItems: 'center', paddingHorizontal: 6, borderRadius: 30, backgroundColor: 'rgba(255,253,248,0.82)', ...shadow(3) }}>
+        {/* The blur clips to the pill, so it sits behind: Nemo rises above the bar and has to stay whole and tappable. */}
+        <BlurView intensity={40} tint="light" style={[StyleSheet.absoluteFill, { borderRadius: 30, borderWidth: 1, borderColor: 'rgba(235,226,211,0.9)', overflow: 'hidden' }]} />
         {item(0)}
         {item(1)}
-        <View style={{ width: 84, alignItems: 'center' }}>
+        <View style={{ width: 84, alignSelf: 'stretch', alignItems: 'center' }}>
           <View style={{ position: 'absolute', top: -34, alignItems: 'center' }}>
             <View style={{ width: 72, height: 72, borderRadius: 36, backgroundColor: C.mintWash, borderWidth: 4, borderColor: C.card, alignItems: 'center', justifyContent: 'center', overflow: 'visible', ...shadow(2) }}>
               <Nemo size={68} mood={mood} shadow={false} onPress={() => router.push('/chat/new')} accessibilityLabel="Talk to Nemo" />
@@ -89,7 +90,6 @@ function TabBar({ state, navigateToTab }: BottomTabBarProps) {
         </View>
         {item(2)}
         {item(3)}
-      </BlurView>
       </View>
     </View>
   );
