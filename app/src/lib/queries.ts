@@ -25,7 +25,7 @@ export type Snapshot = {
   income: { stated: number; actual: number; pending: number; forMonth: number; basis: 'actual' | 'estimate' | 'none'; streams: Income[] };
   spent: { actual: number; projected: number | null; previousMonth: number | null; byCategory: CategoryRow[]; cumulative: number[] };
   leftThisMonth: number | null;
-  budget: { total: number | null; source: 'custom' | 'categories' | 'plan' | null; left: number | null; dailyAllowance: number | null };
+  budget: { total: number | null; source: 'custom' | 'plan' | null; left: number | null; dailyAllowance: number | null };
   commitments: { debtRepayment: number; other: number; items: { label: string; amount: number }[]; debtTotal: number };
   savings: { current: number; goalsSaved: number; goalsTarget: number };
   plan: { plannedExpenses: Record<string, number>; plannedTotal: number; surplus: number | null };

@@ -218,18 +218,18 @@ function snapshotCore(data: UserData, month: string | undefined, today: Date) {
     })
     .sort((a, b) => b.actual - a.actual);
 
-  // Budget: explicit monthly budget > sum of category budgets > onboarding plan.
+  // Budget: the monthly budget the user set, else their onboarding plan with any category limits swapped in.
+  // Category limits alone never make a monthly budget: a limit on shopping says nothing about rent.
   let budgetTotal: number | null = null;
-  let budgetSource: 'custom' | 'categories' | 'plan' | null = null;
+  let budgetSource: 'custom' | 'plan' | null = null;
   if (profile.monthlyBudget) {
     budgetTotal = profile.monthlyBudget;
     budgetSource = 'custom';
-  } else if (data.budgets.length) {
-    budgetTotal = round(data.budgets.reduce((s, b) => s + b.monthly_limit, 0));
-    budgetSource = 'categories';
   } else if (plannedTotal) {
-    // EMIs appear as transactions, so the plan-based budget must leave room for them.
-    budgetTotal = round(plannedTotal + debtRepayment);
+    const perCategory = { ...planned, ...Object.fromEntries(budgetMap) };
+    // EMIs appear as transactions, so the budget must leave room for them, once.
+    const debtLine = budgetMap.has('debt') ? 0 : debtRepayment;
+    budgetTotal = round(Object.entries(perCategory).reduce((s, [k, v]) => s + (k === 'debt' && debtLine ? 0 : Number(v) || 0), debtLine));
     budgetSource = 'plan';
   }
   const budgetLeft = budgetTotal != null ? round(budgetTotal - spentActual) : null;

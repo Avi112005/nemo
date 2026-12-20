@@ -75,6 +75,16 @@ test('future-dated rows and malformed months do not move the dashboard', () => {
   assert.equal(computeSnapshot(data, '2026-13', NOW).month, '2026-12');
 });
 
+test('a limit on one category does not become the budget for the whole month', () => {
+  const base = { profile: { plannedExpenses: { housing: 22000, shopping: 5300 }, debt: { monthlyRepayment: 8500 } }, txs: [tx('2026-12-01', 22000, 'housing'), tx('2026-12-07', 7798, 'shopping')] };
+  const budget = (p: Partial<UserData>) => computeSnapshot(user({ ...base, ...p }), undefined, NOW).budget;
+  assert.equal(budget({}).total, 35800);
+  assert.equal(budget({ budgets: [{ category: 'shopping', monthly_limit: 7000 }] }).total, 37500);
+  assert.equal(budget({ budgets: [{ category: 'debt', monthly_limit: 9000 }] }).total, 36300);
+  assert.equal(budget({ profile: {}, budgets: [{ category: 'shopping', monthly_limit: 7000 }] }).total, null);
+  assert.equal(budget({ profile: { ...base.profile, monthlyBudget: 60000 }, budgets: [{ category: 'shopping', monthly_limit: 7000 }] }).total, 60000);
+});
+
 test('EMIs seen only in transactions count as commitments', () => {
   const a = fallbackAnswer(user({ txs: [tx('2026-12-01', 22000, 'housing'), tx('2026-12-05', 8500, 'debt')] }), 'What are my biggest financial commitments?', NOW);
   assert.match(a.text, /₹30,500 a month/);
