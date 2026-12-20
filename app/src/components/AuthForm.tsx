@@ -106,6 +106,7 @@ export function AuthForm({ mode }: { mode: 'signup' | 'login' }) {
             <Field
               label="Your first name"
               placeholder="e.g. Priya"
+              maxLength={60}
               value={name}
               onChangeText={(t) => {
                 setName(t);

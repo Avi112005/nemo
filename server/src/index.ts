@@ -2,6 +2,7 @@ import { existsSync } from 'node:fs';
 if (existsSync('.env')) process.loadEnvFile('.env');
 import { Hono, type Context } from 'hono';
 import { cors } from 'hono/cors';
+import { secureHeaders } from 'hono/secure-headers';
 import { serve } from '@hono/node-server';
 import { SignJWT, jwtVerify } from 'jose';
 import bcrypt from 'bcryptjs';
@@ -15,6 +16,7 @@ import { parseSection } from './onboarding.js';
 import { transcribe, llmEnabled, chat } from './llm.js';
 import { generateSamplePdf } from './sample.js';
 import { isValidCategory } from './categories.js';
+import { clean, date, isUuid, likeLiteral, line, profilePatch, prose, txQuery } from './validate.js';
 import { RULES, aiGate, floodGuard, limit, sweepLimits, take, tooMany } from './limits.js';
 
 type Env = { Variables: { userId: string } };
@@ -22,9 +24,14 @@ const app = new Hono<Env>();
 const SECRET = new TextEncoder().encode(process.env.JWT_SECRET ?? 'nemo-dev-secret-change-me');
 
 app.use('*', cors());
+// This is a JSON API: nothing it returns should ever run as a page. (The web preview calls it from another origin.)
+app.use('*', secureHeaders({ contentSecurityPolicy: { defaultSrc: ["'none'"], frameAncestors: ["'none'"] }, crossOriginResourcePolicy: false }));
 app.use('*', floodGuard());
 app.onError((err, c) => {
   if (err instanceof z.ZodError) return c.json({ error: 'Please check the highlighted fields.', issues: err.issues }, 400);
+  if (err instanceof SyntaxError) return c.json({ error: 'That request wasn’t valid JSON.' }, 400);
+  // Backstop: Postgres class 22 means a value it couldn't accept. That's bad input, not a server fault.
+  if (String((err as { code?: unknown }).code ?? '').startsWith('22')) return c.json({ error: 'One of those values isn’t valid.' }, 400);
   console.error('[error]', err);
   return c.json({ error: 'Something went wrong on our side. Please try again.' }, 500);
 });
@@ -44,11 +51,12 @@ async function issue(userId: string) {
   return new SignJWT({ sub: userId }).setProtectedHeader({ alg: 'HS256' }).setIssuedAt().setExpirationTime('60d').sign(SECRET);
 }
 
-const emailSchema = z.string().trim().toLowerCase().email();
+const emailSchema = z.string().trim().toLowerCase().email().max(254);
+const newPassword = z.string().min(8, 'Use at least 8 characters').max(200);
 
 app.post('/auth/signup', limit(RULES.signup, 'ip', 'Too many new accounts from this network'), async (c) => {
   const body = z
-    .object({ name: z.string().trim().min(1).max(60), email: emailSchema, password: z.string().min(8, 'Use at least 8 characters') })
+    .object({ name: line(60), email: emailSchema, password: newPassword })
     .parse(await c.req.json());
   const exists = await one('select 1 from users where email=$1', [body.email]);
   if (exists) return c.json({ error: 'An account with this email already exists. Try logging in.', field: 'email' }, 409);
@@ -62,7 +70,7 @@ app.post('/auth/signup', limit(RULES.signup, 'ip', 'Too many new accounts from t
 });
 
 app.post('/auth/login', limit(RULES.loginIp, 'ip', 'Too many login attempts'), async (c) => {
-  const body = z.object({ email: emailSchema, password: z.string().min(1) }).parse(await c.req.json());
+  const body = z.object({ email: emailSchema, password: z.string().min(1).max(200) }).parse(await c.req.json());
   // Per account too, so guessing one person's password from many addresses doesn't work either.
   const wait = await take(RULES.loginEmail, body.email);
   if (wait) return tooMany(c, wait, 'Too many login attempts for this account');
@@ -88,6 +96,14 @@ const auth = async (c: Context<Env>, next: () => Promise<void>) => {
 for (const p of ['/me', '/me/*', '/profile', '/onboarding/*', '/voice/*', '/incomes', '/incomes/*', '/transactions', '/transactions/*', '/budgets', '/budgets/*', '/goals', '/goals/*', '/snapshot', '/history', '/statements', '/statements/*', '/chat', '/conversations', '/conversations/*', '/nemo/*', '/pauses', '/pauses/*'])
   app.use(p, auth);
 
+// An id that isn't a UUID can't belong to anything, so it never reaches the database.
+for (const p of ['/incomes/:id', '/transactions/:id', '/goals/:id', '/pauses/:id/*', '/statements/:id/*', '/conversations/:id'])
+  app.use(p, async (c, next) => {
+    const id = c.req.param('id') ?? '';
+    if (!isUuid(id) && !(p.startsWith('/statements') && id === 'sample')) return c.json({ error: 'Not found' }, 404);
+    await next();
+  });
+
 // ------------------------------------------------------------------ account & profile
 
 app.get('/me', async (c) => {
@@ -98,7 +114,7 @@ app.get('/me', async (c) => {
 });
 
 app.patch('/me', async (c) => {
-  const body = z.object({ name: z.string().trim().min(1).max(60).optional(), email: emailSchema.optional() }).parse(await c.req.json());
+  const body = z.object({ name: line(60).optional(), email: emailSchema.optional() }).parse(await c.req.json());
   const id = c.get('userId');
   if (body.email) {
     const taken = await one('select 1 from users where email=$1 and id<>$2', [body.email, id]);
@@ -113,7 +129,7 @@ app.patch('/me', async (c) => {
 });
 
 app.post('/me/password', limit(RULES.password, 'user', 'Too many password attempts'), async (c) => {
-  const body = z.object({ current: z.string(), next: z.string().min(8, 'Use at least 8 characters') }).parse(await c.req.json());
+  const body = z.object({ current: z.string().max(200), next: newPassword }).parse(await c.req.json());
   const u = await one<{ password_hash: string }>('select password_hash from users where id=$1', [c.get('userId')]);
   if (!u || !(await bcrypt.compare(body.current, u.password_hash))) return c.json({ error: 'Current password is incorrect.', field: 'current' }, 400);
   await q('update users set password_hash=$1 where id=$2', [await bcrypt.hash(body.next, 10), c.get('userId')]);
@@ -132,7 +148,7 @@ app.get('/profile', async (c) => {
 
 /** Deep-merge patch so onboarding can save one section at a time. */
 app.patch('/profile', async (c) => {
-  const patch: any = await c.req.json();
+  const patch = profilePatch.parse(await c.req.json());
   const id = c.get('userId');
   const cur = (await one<{ data: any }>('select data from profiles where user_id=$1', [id]))?.data ?? {};
   const merged = deepMerge(cur, patch);
@@ -154,7 +170,7 @@ function deepMerge(a: any, b: any): any {
 // ------------------------------------------------------------------ onboarding & voice
 
 app.post('/onboarding/parse', limit(RULES.parse, 'user', 'You’re going faster than I can listen'), async (c) => {
-  const body = z.object({ section: z.string(), transcript: z.string().min(1).max(4000) }).parse(await c.req.json());
+  const body = z.object({ section: z.enum(['personal', 'income', 'expenses', 'savings', 'goals']), transcript: prose(4000) }).parse(await c.req.json());
   const p = await one<{ data: any }>('select data from profiles where user_id=$1', [c.get('userId')]);
   try {
     return c.json({ values: await parseSection(body.section, body.transcript, p?.data?.currency, await aiGate(c)()) });
@@ -190,7 +206,7 @@ app.post('/voice/transcribe', limit(RULES.voice, 'user', 'You’re going faster 
 // ------------------------------------------------------------------ incomes
 
 const incomeSchema = z.object({
-  label: z.string().trim().min(1).max(60),
+  label: line(60),
   source: z.enum(['salary', 'freelance', 'business', 'investment', 'gift', 'other_income']),
   amount: z.number().positive().max(1e10),
   frequency: z.enum(['weekly', 'biweekly', 'monthly', 'quarterly', 'annually', 'irregular']),
@@ -241,15 +257,16 @@ app.delete('/incomes/:id', async (c) => {
 // ------------------------------------------------------------------ transactions
 
 const txSchema = z.object({
-  date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
-  description: z.string().trim().min(1).max(120),
+  date,
+  description: line(120),
   amount: z.number().positive().max(1e10),
   type: z.enum(['income', 'expense']),
-  category: z.string(),
+  category: z.string().max(40),
 });
 
 app.get('/transactions', async (c) => {
-  const { month, category, type, q: search, limit } = c.req.query();
+  // Blank filters mean "no filter".
+  const { month, category, type, q: search, limit } = txQuery.parse(Object.fromEntries(Object.entries(c.req.query()).filter(([, v]) => v?.trim())));
   const where = ['user_id=$1'];
   const params: unknown[] = [c.get('userId')];
   if (month) {
@@ -265,10 +282,10 @@ app.get('/transactions', async (c) => {
     where.push(`type=$${params.length}`);
   }
   if (search) {
-    params.push(`%${search}%`);
+    params.push(`%${likeLiteral(search)}%`);
     where.push(`description ilike $${params.length}`);
   }
-  params.push(Math.min(Number(limit) || 200, 500));
+  params.push(limit);
   const rows = await q(
     `select id,to_char(date,'YYYY-MM-DD') as date,description,amount,type,category,source,created_at from transactions
      where ${where.join(' and ')} order by date desc, created_at desc limit $${params.length}`,
@@ -298,6 +315,10 @@ app.post('/transactions', async (c) => {
 
 app.patch('/transactions/:id', async (c) => {
   const b = txSchema.partial().parse(await c.req.json());
+  if (b.category !== undefined || b.type !== undefined) {
+    const cur = await one<{ type: 'income' | 'expense'; category: string }>('select type, category from transactions where id=$1 and user_id=$2', [c.req.param('id'), c.get('userId')]);
+    if (cur && !isValidCategory(b.category ?? cur.category, b.type ?? cur.type)) return c.json({ error: 'Pick a category.', field: 'category' }, 400);
+  }
   const [row] = await q(
     `update transactions set date=coalesce($3::date,date), description=coalesce($4,description), amount=coalesce($5,amount), type=coalesce($6,type), category=coalesce($7,category)
      where id=$1 and user_id=$2 returning id,to_char(date,'YYYY-MM-DD') as date,description,amount,type,category,source`,
@@ -315,7 +336,7 @@ app.delete('/transactions/:id', async (c) => {
 
 app.get('/budgets', async (c) => c.json(await q('select category, monthly_limit from budgets where user_id=$1', [c.get('userId')])));
 app.put('/budgets', async (c) => {
-  const b = z.object({ category: z.string(), monthly_limit: z.number().positive().max(1e10) }).parse(await c.req.json());
+  const b = z.object({ category: z.string().max(40), monthly_limit: z.number().positive().max(1e10) }).parse(await c.req.json());
   if (!isValidCategory(b.category, 'expense')) return c.json({ error: 'Unknown category' }, 400);
   await q('insert into budgets(user_id,category,monthly_limit) values($1,$2,$3) on conflict (user_id,category) do update set monthly_limit=$3', [c.get('userId'), b.category, b.monthly_limit]);
   return c.json({ ok: true });
@@ -326,12 +347,12 @@ app.delete('/budgets/:category', async (c) => {
 });
 
 const goalSchema = z.object({
-  name: z.string().trim().min(1).max(60),
-  emoji: z.string().max(8).optional(),
+  name: line(60),
+  emoji: line(16).optional(),
   target: z.number().positive().max(1e11),
   saved: z.number().min(0).max(1e11).optional(),
-  monthly_contribution: z.number().min(0).nullable().optional(),
-  deadline: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().optional(),
+  monthly_contribution: z.number().min(0).max(1e11).nullable().optional(),
+  deadline: date.nullable().optional(),
 });
 const goalCols = `id,name,emoji,target,saved,monthly_contribution,to_char(deadline,'YYYY-MM-DD') as deadline,completed_at,created_at`;
 app.get('/goals', async (c) => c.json(await q(`select ${goalCols} from goals where user_id=$1 order by created_at`, [c.get('userId')])));
@@ -344,9 +365,7 @@ app.post('/goals', async (c) => {
   return c.json(row);
 });
 app.patch('/goals/:id', async (c) => {
-  const raw: any = await c.req.json();
-  const add = typeof raw.add === 'number' ? raw.add : 0;
-  const b = goalSchema.partial().parse(raw);
+  const { add, ...b } = goalSchema.partial().extend({ add: z.number().min(-1e11).max(1e11).default(0) }).parse(await c.req.json());
   const [row] = await q<any>(
     `update goals set name=coalesce($3,name), emoji=coalesce($4,emoji), target=coalesce($5,target), saved=greatest(0, coalesce($6,saved) + $7),
        monthly_contribution=coalesce($8,monthly_contribution), deadline=coalesce($9::date,deadline)
@@ -399,7 +418,7 @@ app.post('/pauses', async (c) => {
   const id = c.get('userId');
   const b = z
     .object({
-      item: z.string().trim().min(1).max(60),
+      item: line(60),
       amount: z.number().positive().max(1e9),
       remindAt: z.string().datetime({ offset: true }),
       messageId: z.string().uuid().nullable().optional(),
@@ -546,7 +565,7 @@ app.post('/statements', statementLimit, async (c) => {
   const body = await c.req.parseBody();
   const file = body.file;
   if (!(file instanceof File)) return c.json({ error: 'No file received. Please choose a PDF.', code: 'no_file' }, 400);
-  return processStatement(c, new Uint8Array(await file.arrayBuffer()), file.name || 'statement.pdf');
+  return processStatement(c, new Uint8Array(await file.arrayBuffer()), clean(file.name).trim().slice(-120) || 'statement.pdf');
 });
 
 const lastMonth = (c: Context<Env>) => {
@@ -573,7 +592,7 @@ app.post('/statements/:id/confirm', async (c) => {
   const body = z
     .object({
       transactions: z.array(txSchema.extend({ include: z.boolean().optional() })).max(2000),
-      salary: z.object({ amount: z.number().positive(), label: z.string() }).nullable().optional(),
+      salary: z.object({ amount: z.number().positive().max(1e10), label: line(80).transform((s) => s.slice(0, 60)) }).nullable().optional(),
     })
     .parse(await c.req.json());
   const st = await one('select id from statements where id=$1 and user_id=$2', [sid, id]);
@@ -638,7 +657,7 @@ app.delete('/conversations', async (c) => {
 
 app.post('/chat', limit(RULES.chat, 'user', 'You’re quicker than me! Give me a moment'), async (c) => {
   const id = c.get('userId');
-  const body = z.object({ conversationId: z.string().uuid().nullable().optional(), content: z.string().trim().min(1).max(2000) }).parse(await c.req.json());
+  const body = z.object({ conversationId: z.string().uuid().nullable().optional(), content: prose(2000) }).parse(await c.req.json());
   let convId = body.conversationId ?? null;
   if (convId) {
     const ok = await one('select 1 from conversations where id=$1 and user_id=$2', [convId, id]);
@@ -676,7 +695,7 @@ async function aiTitle(convId: string, first: string) {
       fast: true,
       maxTokens: 60,
     });
-    const title = (m.content ?? '').replace(/["“”]/g, '').trim().slice(0, 48);
+    const title = clean(m.content ?? '').replace(/["“”]/g, '').trim().slice(0, 48);
     if (title) await q('update conversations set title=$2 where id=$1', [convId, title]);
   } catch {}
 }

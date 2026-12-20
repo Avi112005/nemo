@@ -131,7 +131,7 @@ function buildSteps(section: SectionKey, d: Draft, set: (p: Partial<Draft>) => v
   switch (section) {
     case 'personal':
       return [
-        { id: 'name', nemo: 'First things first!', mood: 'wave', title: 'What should I call you?', valid: (x) => x.name.trim().length > 0, render: () => <Field placeholder="Your first name" value={d.name} onChangeText={(t) => set({ name: t })} autoFocus autoCapitalize="words" returnKeyType="done" /> },
+        { id: 'name', nemo: 'First things first!', mood: 'wave', title: 'What should I call you?', valid: (x) => x.name.trim().length > 0, render: () => <Field placeholder="Your first name" value={d.name} onChangeText={(t) => set({ name: t })} maxLength={60} autoFocus autoCapitalize="words" returnKeyType="done" /> },
         {
           id: 'age',
           nemo: `Nice to meet you${first ? `, ${first}` : ''}! 😊`,
@@ -154,7 +154,7 @@ function buildSteps(section: SectionKey, d: Draft, set: (p: Partial<Draft>) => v
           nemo: 'Just so I get the context right.',
           title: 'What do you do?',
           optional: true,
-          render: () => <Field placeholder="e.g. Product designer, nurse, shop owner" value={d.occupation ?? ''} onChangeText={(t) => set({ occupation: t })} autoCapitalize="sentences" />,
+          render: () => <Field placeholder="e.g. Product designer, nurse, shop owner" value={d.occupation ?? ''} onChangeText={(t) => set({ occupation: t })} maxLength={80} autoCapitalize="sentences" />,
         },
         {
           id: 'currency',
@@ -204,7 +204,7 @@ function buildSteps(section: SectionKey, d: Draft, set: (p: Partial<Draft>) => v
           render: () => (
             <View style={{ gap: 16 }}>
               <ChipRow options={INCOME_SOURCES} value={d.income.source} onChange={(v) => set({ income: { ...d.income, source: v } })} />
-              <Field label="Employer or client (optional)" placeholder={d.income.source === 'salary' ? 'e.g. Acme Technologies' : 'e.g. My design studio'} value={d.income.label ?? ''} onChangeText={(t) => set({ income: { ...d.income, label: t } })} />
+              <Field label="Employer or client (optional)" placeholder={d.income.source === 'salary' ? 'e.g. Acme Technologies' : 'e.g. My design studio'} value={d.income.label ?? ''} onChangeText={(t) => set({ income: { ...d.income, label: t } })} maxLength={60} />
             </View>
           ),
         },
@@ -337,7 +337,7 @@ function ExtrasEditor({ d, set }: { d: Draft; set: (p: Partial<Draft>) => void }
       {d.extras.map((e, i) => (
         <Animated.View key={i} entering={FadeIn} style={{ backgroundColor: C.card, borderRadius: R.lg, padding: 14, borderWidth: 1.5, borderColor: C.line, gap: 10 }}>
           <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-            <TextInput value={e.label} onChangeText={(t) => update(i, { label: t })} placeholder="e.g. Freelance design" placeholderTextColor={C.ink3} style={{ flex: 1, fontFamily: F.semi, fontSize: 15, color: C.ink, padding: 0, outlineStyle: 'none' } as any} />
+            <TextInput value={e.label} onChangeText={(t) => update(i, { label: t })} placeholder="e.g. Freelance design" maxLength={60} placeholderTextColor={C.ink3} style={{ flex: 1, fontFamily: F.semi, fontSize: 15, color: C.ink, padding: 0, outlineStyle: 'none' } as any} />
             <Pressable onPress={() => set({ extras: d.extras.filter((_, j) => j !== i) })} hitSlop={10} accessibilityLabel="Remove">
               <X size={18} color={C.ink3} />
             </Pressable>
@@ -414,7 +414,7 @@ function CommitmentsEditor({ d, set }: { d: Draft; set: (p: Partial<Draft>) => v
       {d.commitments.map((c, i) => (
         <Animated.View key={i} entering={FadeIn} style={{ backgroundColor: C.card, borderRadius: R.lg, padding: 14, borderWidth: 1.5, borderColor: C.line, gap: 8 }}>
           <View style={{ flexDirection: 'row', alignItems: 'center' }}>
-            <TextInput value={c.label} onChangeText={(t) => update(i, { label: t })} placeholder="What is it?" placeholderTextColor={C.ink3} style={{ flex: 1, fontFamily: F.semi, fontSize: 15, color: C.ink, padding: 0, outlineStyle: 'none' } as any} />
+            <TextInput value={c.label} onChangeText={(t) => update(i, { label: t })} placeholder="What is it?" maxLength={60} placeholderTextColor={C.ink3} style={{ flex: 1, fontFamily: F.semi, fontSize: 15, color: C.ink, padding: 0, outlineStyle: 'none' } as any} />
             <Pressable onPress={() => set({ commitments: d.commitments.filter((_, j) => j !== i) })} hitSlop={10} accessibilityLabel="Remove">
               <X size={18} color={C.ink3} />
             </Pressable>
@@ -451,7 +451,7 @@ function BigGoalEditor({ d, set }: { d: Draft; set: (p: Partial<Draft>) => void 
           </PressScale>
         ))}
       </View>
-      <Field placeholder="e.g. A new laptop" value={g.name} onChangeText={(t) => set({ bigGoal: { ...g, name: t } })} />
+      <Field placeholder="e.g. A new laptop" value={g.name} onChangeText={(t) => set({ bigGoal: { ...g, name: t } })} maxLength={60} />
       <AmountRow label="How much will it cost?" value={g.target} onChange={(v) => set({ bigGoal: { ...g, target: v } })} currency={d.currency} />
     </View>
   );

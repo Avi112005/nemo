@@ -1,5 +1,6 @@
 import { q, one } from './db.js';
 import { CATEGORY_LABEL, DISCRETIONARY } from './categories.js';
+import { currencyOr } from './validate.js';
 
 /**
  * The financial model. Every number Nemo shows or says comes from here, so the
@@ -101,7 +102,8 @@ export async function loadUserData(userId: string): Promise<UserData> {
       [userId],
     ),
   ]);
-  return { profile: p?.data ?? {}, incomes: incomes as any, budgets: budgets as any, goals: goals as any, txs: txs as any };
+  // A bad currency saved by an older version would make every amount fail to format.
+  return { profile: { ...p?.data, currency: currencyOr(p?.data?.currency) }, incomes: incomes as any, budgets: budgets as any, goals: goals as any, txs: txs as any };
 }
 
 /** Latest month that has transactions (never a future one), or the current month. */

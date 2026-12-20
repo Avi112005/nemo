@@ -1,6 +1,7 @@
 import { chat, type ChatMsg, type ToolDef } from './llm.js';
 import { computeSnapshot, fmt, isMonth, monthKey, toMonthly, type Snapshot, type UserData } from './finance.js';
 import { CATEGORY_LABEL, DISCRETIONARY, EXPENSE_CATEGORIES } from './categories.js';
+import { clean } from './validate.js';
 
 export type Mood = 'happy' | 'proud' | 'concerned' | 'thinking' | 'neutral' | 'excited';
 export interface Card {
@@ -351,7 +352,8 @@ export async function askNemo(
   }
 }
 
-function parseTail(raw: string): Pick<NemoReply, 'text' | 'mood' | 'suggestions' | 'lang'> {
+function parseTail(reply: string): Pick<NemoReply, 'text' | 'mood' | 'suggestions' | 'lang'> {
+  const raw = clean(reply);
   let mood: Mood = 'happy';
   let suggestions: string[] = [];
   const moodM = raw.match(/\[\[mood:\s*(\w+)\s*\]\]/i);

@@ -1,6 +1,7 @@
 import { extractText, getDocumentProxy, renderPageAsImage } from 'unpdf';
 import { chatJson } from './llm.js';
 import { CATEGORY_LABEL, EXPENSE_CATEGORIES, INCOME_CATEGORIES, guessCategory, isValidCategory } from './categories.js';
+import { clean, isRealDate } from './validate.js';
 
 export interface ParsedTx {
   id: string;
@@ -50,7 +51,7 @@ export async function readPdf(buf: Uint8Array) {
     throw new StatementError('corrupt', "We couldn't open this PDF — it may be damaged. Try downloading it again.");
   }
   const { totalPages, text } = await extractText(pdf, { mergePages: false });
-  const pages = text as string[];
+  const pages = (text as string[]).map(clean); // a PDF is untrusted input too
   const chars = pages.join('').replace(/\s/g, '').length;
   if (chars < 80)
     throw new StatementError('scanned', 'This PDF looks like a scanned image, so there is no text to read. Use the digital statement from your bank, or add details manually.');
@@ -84,7 +85,8 @@ export function parseDate(s: string): string | null {
 const year = (y: string) => (y.length === 2 ? 2000 + +y : +y);
 function ymd(y: number, mo: number, d: number) {
   if (mo < 1 || mo > 12 || d < 1 || d > 31 || y < 2000 || y > 2100) return null;
-  return `${y}-${String(mo).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+  const s = `${y}-${String(mo).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+  return isRealDate(s) ? s : null;
 }
 const num = (s: string) => Number(s.replace(/[,\s₹$£€]/g, ''));
 
@@ -221,25 +223,27 @@ function chunkPages(pages: string[]) {
   return chunks;
 }
 
+const numOrNull = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : null);
+
 async function aiParse(chunks: string[]): Promise<Omit<ParsedStatement, 'balanceCheck' | 'method'>> {
   const results = await Promise.all(chunks.map((c) => chatJson(AI_SYSTEM, c, { maxTokens: 8000 })));
   const first = results[0] ?? {};
   const txs: ParsedTx[] = [];
   for (const r of results)
     for (const t of r.transactions ?? []) {
-      const date = parseDate(String(t.date)) ?? (String(t.date).match(/^\d{4}-\d{2}-\d{2}$/) ? t.date : null);
+      const date = parseDate(String(t.date));
       const amount = Math.abs(Number(t.amount));
       if (!date || !amount) continue;
       const type = t.type === 'income' ? 'income' : 'expense';
       const category = isValidCategory(t.category, type) ? t.category : guessCategory(t.description, type);
-      txs.push({ id: `p${txs.length}`, date, description: String(t.description).slice(0, 80), amount, type, category, confidence: category.startsWith('other') ? 'low' : 'high', include: true });
+      txs.push({ id: `p${txs.length}`, date, description: clean(String(t.description ?? '')).trim().slice(0, 80) || 'Transaction', amount, type, category, confidence: category.startsWith('other') ? 'low' : 'high', include: true });
     }
   const dates = txs.map((t) => t.date).sort();
   return {
-    bank: first.bank ?? null,
+    bank: typeof first.bank === 'string' ? clean(first.bank).trim().slice(0, 60) || null : null,
     currency: first.currency ?? null,
-    openingBalance: first.openingBalance ?? null,
-    closingBalance: results[results.length - 1]?.closingBalance ?? null,
+    openingBalance: numOrNull(first.openingBalance),
+    closingBalance: numOrNull(results[results.length - 1]?.closingBalance),
     periodStart: dates[0] ?? null,
     periodEnd: dates[dates.length - 1] ?? null,
     transactions: txs,

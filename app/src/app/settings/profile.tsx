@@ -59,9 +59,9 @@ export default function ProfileSettings() {
   return (
     <Screen title="Profile" footer={<Button title="Save changes" onPress={save} loading={saving} />}>
       <View style={{ gap: 16 }}>
-        <Field label="Name" value={name} onChangeText={setName} error={errors.name} autoCapitalize="words" />
+        <Field label="Name" value={name} onChangeText={setName} maxLength={60} error={errors.name} autoCapitalize="words" />
         <Field label="Email" value={email} onChangeText={setEmail} keyboardType="email-address" autoCapitalize="none" error={errors.email} />
-        <Field label="Occupation" placeholder="Optional" value={occupation} onChangeText={setOcc} />
+        <Field label="Occupation" placeholder="Optional" value={occupation} onChangeText={setOcc} maxLength={80} />
         <View style={{ gap: 10 }}>
           <Txt v="label">Age range</Txt>
           <ChipRow options={AGE_RANGES.map((a) => ({ key: a, label: a }))} value={ageRange} onChange={setAge} />
