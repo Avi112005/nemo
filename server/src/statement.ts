@@ -1,5 +1,5 @@
 import { extractText, getDocumentProxy, renderPageAsImage } from 'unpdf';
-import { chatJson, llmEnabled } from './llm.js';
+import { chatJson } from './llm.js';
 import { CATEGORY_LABEL, EXPENSE_CATEGORIES, INCOME_CATEGORIES, guessCategory, isValidCategory } from './categories.js';
 
 export interface ParsedTx {
@@ -203,8 +203,11 @@ const AI_SYSTEM = `You extract transactions from bank statement text. Return str
  "transactions": [{"date":"YYYY-MM-DD","description":"short readable merchant/payee, e.g. 'Swiggy' or 'Salary — Acme Corp'","amount": positive number,"type":"income"|"expense","category": one of ${JSON.stringify([...EXPENSE_CATEGORIES, ...INCOME_CATEGORIES])}}]}
 Rules: include every transaction row exactly once; never invent rows; amounts are positive; type from debit/credit columns or balance change; skip opening/closing balance rows and totals. Categories: rent→housing, food delivery/restaurants→dining, supermarkets→groceries, cabs/fuel/metro→transport, electricity/phone/internet→bills, streaming/software→subscriptions, EMI/loan→debt, salary→salary.`;
 
-async function aiParse(pages: string[]): Promise<Omit<ParsedStatement, 'balanceCheck' | 'method'>> {
-  // Chunk by pages (~9k chars each) so long statements work within context.
+/** The most one upload may cost, in ~10k-character units. Roughly a year of statements. */
+const MAX_AI_UNITS = 12;
+
+/** Chunk by pages (~9k chars each) so long statements work within context. */
+function chunkPages(pages: string[]) {
   const chunks: string[] = [];
   let cur = '';
   for (const p of pages) {
@@ -215,6 +218,10 @@ async function aiParse(pages: string[]): Promise<Omit<ParsedStatement, 'balanceC
     cur += `\n--- page ---\n${p}`;
   }
   if (cur) chunks.push(cur);
+  return chunks;
+}
+
+async function aiParse(chunks: string[]): Promise<Omit<ParsedStatement, 'balanceCheck' | 'method'>> {
   const results = await Promise.all(chunks.map((c) => chatJson(AI_SYSTEM, c, { maxTokens: 8000 })));
   const first = results[0] ?? {};
   const txs: ParsedTx[] = [];
@@ -239,16 +246,20 @@ async function aiParse(pages: string[]): Promise<Omit<ParsedStatement, 'balanceC
   };
 }
 
-export async function parseStatement(pages: string[]): Promise<ParsedStatement> {
+/** `mayUseAi` is asked only when the rules weren't enough, with what the AI pass would cost. */
+export async function parseStatement(pages: string[], mayUseAi: (units: number) => Promise<boolean>): Promise<ParsedStatement> {
   const rules = ruleParse(pages);
   let parsed = rules;
   let method: 'ai' | 'rules' = 'rules';
   const rulesCheck = check(rules);
   // Rules first: if they reconcile against the printed balances, they're exact.
   // Otherwise ask the model, and keep whichever reconciles better.
-  if (llmEnabled() && !(rulesCheck?.ok && rules.transactions.length >= 3)) {
+  const chunks = rulesCheck?.ok && rules.transactions.length >= 3 ? [] : chunkPages(pages);
+  // Counted by size, not by chunk: one crafted page can hold a book's worth of text.
+  const units = chunks.reduce((s, c) => s + Math.ceil(c.length / 10_000), 0);
+  if (units && units <= MAX_AI_UNITS && (await mayUseAi(units))) {
     try {
-      const ai = await aiParse(pages);
+      const ai = await aiParse(chunks);
       const aiCheck = check(ai);
       if (ai.transactions.length && (aiCheck?.ok || !rulesCheck?.ok || ai.transactions.length > rules.transactions.length)) {
         parsed = { ...ai, openingBalance: ai.openingBalance ?? rules.openingBalance, closingBalance: ai.closingBalance ?? rules.closingBalance };

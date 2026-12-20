@@ -14,7 +14,7 @@ interface Driver {
 
 let driver: Driver;
 
-export async function initDb() {
+export async function initDb(localDir = './data/pglite') {
   const url = process.env.DATABASE_URL;
   if (url) {
     const pool = new pg.Pool({
@@ -30,10 +30,10 @@ export async function initDb() {
     };
     console.log('[db] using Postgres');
   } else {
-    mkdirSync('./data', { recursive: true });
+    if (!localDir.startsWith('memory:')) mkdirSync('./data', { recursive: true });
     // A crashed dev process can leave a stale lock behind.
     if (existsSync('./data/pglite/postmaster.pid')) rmSync('./data/pglite/postmaster.pid');
-    const lite = new PGlite('./data/pglite');
+    const lite = new PGlite(localDir);
     await lite.waitReady;
     const shutdown = async () => {
       try {
@@ -49,7 +49,7 @@ export async function initDb() {
         return r.rows as any;
       },
     };
-    console.log('[db] using embedded PGlite (./data/pglite)');
+    console.log(`[db] using embedded PGlite (${localDir})`);
   }
   await migrate();
 }
@@ -163,6 +163,8 @@ async function migrate() {
     `create index if not exists pause_user on pauses(user_id, status, remind_at)`,
     // What the decision did, frozen at decision time (live maths would drift as the goal fills).
     `alter table pauses add column if not exists outcome jsonb`,
+    // One row per limited key; see limits.ts.
+    `create table if not exists rate_limits (key text primary key, tat timestamptz not null)`,
   ];
   for (const s of stmts) await driver.query(s);
 }

@@ -1,4 +1,4 @@
-import { chat, llmEnabled, type ChatMsg, type ToolDef } from './llm.js';
+import { chat, type ChatMsg, type ToolDef } from './llm.js';
 import { computeSnapshot, fmt, isMonth, monthKey, toMonthly, type Snapshot, type UserData } from './finance.js';
 import { CATEGORY_LABEL, DISCRETIONARY, EXPENSE_CATEGORIES } from './categories.js';
 
@@ -318,8 +318,9 @@ export async function askNemo(
   history: { role: 'user' | 'assistant'; content: string }[],
   memory: string[],
   today: Date,
+  useAi: boolean,
 ): Promise<NemoReply> {
-  if (!llmEnabled()) return fallbackAnswer(data, history[history.length - 1]?.content ?? '', today);
+  if (!useAi) return fallbackAnswer(data, history[history.length - 1]?.content ?? '', today);
 
   const messages: ChatMsg[] = [{ role: 'system', content: systemPrompt(data, memory, today) }, ...history.slice(-16)];
   const cards: Card[] = [];

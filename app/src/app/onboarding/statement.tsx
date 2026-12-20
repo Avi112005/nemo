@@ -366,6 +366,7 @@ const ERR_TITLE: Record<string, string> = {
   no_transactions: 'No transactions found',
   too_large: 'That file is too big',
   corrupt: 'The file seems damaged',
+  rate_limited: 'Let’s take a breather',
 };
 
 function FileCard({ name, size, preview, pages, failed }: { name: string; size?: number; preview: string | null; pages?: number; failed?: boolean }) {

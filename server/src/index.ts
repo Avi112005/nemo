@@ -15,12 +15,14 @@ import { parseSection } from './onboarding.js';
 import { transcribe, llmEnabled, chat } from './llm.js';
 import { generateSamplePdf } from './sample.js';
 import { isValidCategory } from './categories.js';
+import { RULES, aiGate, floodGuard, limit, sweepLimits, take, tooMany } from './limits.js';
 
 type Env = { Variables: { userId: string } };
 const app = new Hono<Env>();
 const SECRET = new TextEncoder().encode(process.env.JWT_SECRET ?? 'nemo-dev-secret-change-me');
 
 app.use('*', cors());
+app.use('*', floodGuard());
 app.onError((err, c) => {
   if (err instanceof z.ZodError) return c.json({ error: 'Please check the highlighted fields.', issues: err.issues }, 400);
   console.error('[error]', err);
@@ -44,7 +46,7 @@ async function issue(userId: string) {
 
 const emailSchema = z.string().trim().toLowerCase().email();
 
-app.post('/auth/signup', async (c) => {
+app.post('/auth/signup', limit(RULES.signup, 'ip', 'Too many new accounts from this network'), async (c) => {
   const body = z
     .object({ name: z.string().trim().min(1).max(60), email: emailSchema, password: z.string().min(8, 'Use at least 8 characters') })
     .parse(await c.req.json());
@@ -59,8 +61,11 @@ app.post('/auth/signup', async (c) => {
   return c.json({ token: await issue(u.id), user: { id: u.id, email: body.email, name: body.name } });
 });
 
-app.post('/auth/login', async (c) => {
+app.post('/auth/login', limit(RULES.loginIp, 'ip', 'Too many login attempts'), async (c) => {
   const body = z.object({ email: emailSchema, password: z.string().min(1) }).parse(await c.req.json());
+  // Per account too, so guessing one person's password from many addresses doesn't work either.
+  const wait = await take(RULES.loginEmail, body.email);
+  if (wait) return tooMany(c, wait, 'Too many login attempts for this account');
   const u = await one<{ id: string; password_hash: string; name: string; email: string }>('select * from users where email=$1', [body.email]);
   if (!u || !(await bcrypt.compare(body.password, u.password_hash)))
     return c.json({ error: "That email and password don't match. Check for typos and try again." }, 401);
@@ -107,7 +112,7 @@ app.patch('/me', async (c) => {
   return c.json({ ok: true });
 });
 
-app.post('/me/password', async (c) => {
+app.post('/me/password', limit(RULES.password, 'user', 'Too many password attempts'), async (c) => {
   const body = z.object({ current: z.string(), next: z.string().min(8, 'Use at least 8 characters') }).parse(await c.req.json());
   const u = await one<{ password_hash: string }>('select password_hash from users where id=$1', [c.get('userId')]);
   if (!u || !(await bcrypt.compare(body.current, u.password_hash))) return c.json({ error: 'Current password is incorrect.', field: 'current' }, 400);
@@ -148,23 +153,28 @@ function deepMerge(a: any, b: any): any {
 
 // ------------------------------------------------------------------ onboarding & voice
 
-app.post('/onboarding/parse', async (c) => {
+app.post('/onboarding/parse', limit(RULES.parse, 'user', 'You’re going faster than I can listen'), async (c) => {
   const body = z.object({ section: z.string(), transcript: z.string().min(1).max(4000) }).parse(await c.req.json());
   const p = await one<{ data: any }>('select data from profiles where user_id=$1', [c.get('userId')]);
   try {
-    return c.json({ values: await parseSection(body.section, body.transcript, p?.data?.currency) });
+    return c.json({ values: await parseSection(body.section, body.transcript, p?.data?.currency, await aiGate(c)()) });
   } catch (e) {
     console.error(e);
     return c.json({ error: "I couldn't make sense of that. Try again, or switch to typing." }, 422);
   }
 });
 
-app.post('/voice/transcribe', async (c) => {
+/** About five minutes at the app's recording quality. Transcription is billed by length. */
+const MAX_AUDIO_BYTES = 5 * 1024 * 1024;
+
+app.post('/voice/transcribe', limit(RULES.voice, 'user', 'You’re going faster than I can listen'), async (c) => {
   if (!llmEnabled()) return c.json({ error: 'Voice needs the AI service, which is not configured on this server.' }, 503);
   const body = await c.req.parseBody();
   const file = body.file;
   if (!(file instanceof File)) return c.json({ error: 'No audio received.' }, 400);
   if (file.size < 1200) return c.json({ error: "I didn't catch that — hold the mic a little longer." }, 422);
+  if (file.size > MAX_AUDIO_BYTES) return c.json({ error: 'That recording is too long. Keep it under five minutes, or type instead.' }, 413);
+  if (!(await aiGate(c)())) return c.json({ error: 'I’ve done all the listening I can for now. You can still type to me.', code: 'ai_budget' }, 429);
   try {
     // Hinglish/auto users get language detection; English-only users stay pinned to English.
     const p = await one<{ data: any }>('select data from profiles where user_id=$1', [c.get('userId')]);
@@ -509,7 +519,7 @@ async function processStatement(c: Context<Env>, buf: Uint8Array, name: string) 
   const id = c.get('userId');
   try {
     const pdf = await readPdf(buf);
-    const parsed = await parseStatement(pdf.pages);
+    const parsed = await parseStatement(pdf.pages, aiGate(c));
     // Same statement again, or one that overlaps another: leave out rows we already have.
     const existing = await q<{ date: string; amount: number; type: string }>(
       `select to_char(date,'YYYY-MM-DD') as date, amount, type from transactions where user_id=$1 and date between $2 and $3`,
@@ -531,7 +541,8 @@ async function processStatement(c: Context<Env>, buf: Uint8Array, name: string) 
   }
 }
 
-app.post('/statements', async (c) => {
+const statementLimit = limit(RULES.statement, 'user', 'That’s a lot of statements at once');
+app.post('/statements', statementLimit, async (c) => {
   const body = await c.req.parseBody();
   const file = body.file;
   if (!(file instanceof File)) return c.json({ error: 'No file received. Please choose a PDF.', code: 'no_file' }, 400);
@@ -544,10 +555,10 @@ const lastMonth = (c: Context<Env>) => {
 };
 
 /** Try statement import without your own PDF: processes the bundled sample. */
-app.post('/statements/sample', async (c) => processStatement(c, new Uint8Array(await generateSamplePdf(lastMonth(c))), 'Harbor-Bank-sample-statement.pdf'));
+app.post('/statements/sample', statementLimit, async (c) => processStatement(c, new Uint8Array(await generateSamplePdf(lastMonth(c))), 'Harbor-Bank-sample-statement.pdf'));
 
 /** Public download of the sample, for testing the real upload path on a phone. */
-app.get('/sample-statement.pdf', async (c) => {
+app.get('/sample-statement.pdf', limit(RULES.samplePdf, 'ip'), async (c) => {
   const pdf = await generateSamplePdf(lastMonth(c));
   return c.body(new Uint8Array(pdf), 200, { 'Content-Type': 'application/pdf', 'Content-Disposition': 'attachment; filename="Harbor-Bank-sample-statement.pdf"' });
 });
@@ -625,7 +636,7 @@ app.delete('/conversations', async (c) => {
   return c.json({ ok: true });
 });
 
-app.post('/chat', async (c) => {
+app.post('/chat', limit(RULES.chat, 'user', 'You’re quicker than me! Give me a moment'), async (c) => {
   const id = c.get('userId');
   const body = z.object({ conversationId: z.string().uuid().nullable().optional(), content: z.string().trim().min(1).max(2000) }).parse(await c.req.json());
   let convId = body.conversationId ?? null;
@@ -640,13 +651,14 @@ app.post('/chat', async (c) => {
   const history = await q<{ role: 'user' | 'assistant'; content: string }>('select role,content from messages where conversation_id=$1 order by created_at', [convId]);
   const memory = (await q<{ summary: string }>(`select summary from conversations where user_id=$1 and id<>$2 and summary is not null order by updated_at desc limit 4`, [id, convId])).map((r) => r.summary);
   const data = await loadUserData(id);
-  const reply = await askNemo(data, history, memory, userNow(c));
+  const useAi = await aiGate(c)();
+  const reply = await askNemo(data, history, memory, userNow(c), useAi);
   const meta = { mood: reply.mood, cards: reply.cards, suggestions: reply.suggestions, grounded: reply.grounded, lang: reply.lang };
   const [asst] = await q('insert into messages(conversation_id,role,content,meta) values($1,$2,$3,$4) returning id,role,content,meta,created_at', [convId, 'assistant', reply.text, JSON.stringify(meta)]);
   const conv = await one<{ title: string }>('select title from conversations where id=$1', [convId]);
   await q('update conversations set updated_at=now(), summary=$2 where id=$1', [convId, conversationMemoryLine(conv?.title ?? '', body.content, reply.text)]);
   // Nicer AI title after the first exchange, without blocking the response.
-  if (history.length <= 1 && llmEnabled()) void aiTitle(convId, body.content);
+  if (history.length <= 1 && useAi) void aiTitle(convId, body.content);
   return c.json({ conversationId: convId, userMessage: userMsg, reply: asst });
 });
 
@@ -672,6 +684,9 @@ async function aiTitle(convId: string, first: string) {
 // ------------------------------------------------------------------ boot
 
 await initDb();
+const sweep = () => void sweepLimits().catch((e) => console.error('[limits]', e));
+sweep();
+setInterval(sweep, 6 * 3_600_000).unref();
 const port = Number(process.env.PORT ?? 8787);
 serve({ fetch: app.fetch, port, hostname: '0.0.0.0' }, () => console.log(`[nemo] api on :${port} · ai ${llmEnabled() ? 'on' : 'off (fallback answers)'}`));
 

@@ -1,4 +1,4 @@
-import { chatJson, llmEnabled } from './llm.js';
+import { chatJson } from './llm.js';
 
 /**
  * Voice onboarding: the user answers a whole section in their own words
@@ -14,10 +14,10 @@ export const SECTION_SCHEMAS: Record<string, string> = {
   goals: `{"goals": array of "build_savings"|"reduce_spending"|"manage_expenses"|"reduce_debt"|"major_purchase"|"wellness", "challenges": array of "difficulty_saving"|"spending_more"|"allocate_paycheck"|"managing_expenses"|"no_plan"}`,
 };
 
-export async function parseSection(section: string, transcript: string, currency = 'INR') {
+export async function parseSection(section: string, transcript: string, currency = 'INR', useAi: boolean) {
   const schema = SECTION_SCHEMAS[section];
   if (!schema) throw new Error('unknown section');
-  if (!llmEnabled()) return fallbackParse(section, transcript);
+  if (!useAi) return fallbackParse(section, transcript);
   const sys = `Extract structured data from a person's spoken answer during financial onboarding. Currency is ${currency}. The answer may be in English, Hindi or Hinglish ("kiraya 20 hazaar", "assi hazaar salary", "khane pe 8k") — understand all of them, but write any text fields (names, labels) in English or Roman script. Convert spoken numbers to plain numbers ("20k" = 20000, "1.2 lakh" = 120000, "eight thousand" = 8000, "bees hazaar" = 20000). Only fill what the person actually said; use null otherwise. Return JSON matching: ${schema}`;
   return chatJson(sys, transcript, { fast: true, maxTokens: 800 });
 }
